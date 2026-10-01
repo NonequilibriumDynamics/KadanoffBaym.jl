@@ -3,11 +3,8 @@ abstract type AbstractTimeOrderedGreenFunction end
 """
     TimeOrderedGreenFunction(L::AbstractMatrix, G::AbstractMatrix)
 
-A simple time-ordered Green function structure for a hassle-free computation of the Langreth rules.
-
-# Parameters
-  - `L::AbstractMatrix`: The *lesser* component
-  - `G::AbstractMatrix`: The *greater* component
+The lesser (`L`) and greater (`G`) components on a common time grid.
+Entries may be scalars or matrices; no time-exchange symmetry is assumed.
 """
 struct TimeOrderedGreenFunction{T} <: AbstractTimeOrderedGreenFunction
   L::T   # Lesser
@@ -17,25 +14,27 @@ end
 Base.:*(a::Number, g::TimeOrderedGreenFunction) = TimeOrderedGreenFunction(a * lesser(g), a * greater(g))
 Base.:+(g1::TimeOrderedGreenFunction, g2::TimeOrderedGreenFunction) = TimeOrderedGreenFunction(lesser(g1) + lesser(g2), greater(g1) + greater(g2))
 
-struct TimeOrderedConvolution{TA<:AbstractTimeOrderedGreenFunction, TB<:AbstractTimeOrderedGreenFunction} <: AbstractTimeOrderedGreenFunction
-  L::TA
-  R::TB
-  ws::UpperTriangular
-end
-
 """
     conv(L::AbstractTimeOrderedGreenFunction, R::AbstractTimeOrderedGreenFunction, ws::UpperTriangular)
 
-Calculates a time-convolution between time-ordered Green functions through the Langreth rules.
+Return the time convolution ``C=L*R`` using the Langreth rules,
+``C^{\\lessgtr}=L^R*R^{\\lessgtr}+L^{\\lessgtr}*R^A``.
 
-# Parameters
-  - `L::AbstractTimeOrderedGreenFunction`: The left time-ordered Green function
-  - `R::AbstractTimeOrderedGreenFunction`: The right time-ordered Green function
-  - `ws::UpperTriangular`: An upper-triangular weight matrix containing the integration weights
+`ws[k,i]` is the weight at sample `k` for integration from the initial time
+through time `i`. Both functions use this grid; matrix-valued entries retain
+the multiplication order shown above.
 """
 function conv(L::AbstractTimeOrderedGreenFunction, R::AbstractTimeOrderedGreenFunction, ws::UpperTriangular)
-  c = TimeOrderedConvolution(L, R, ws)
-  return TimeOrderedGreenFunction(lesser(c), greater(c))
+  Lᴿ, Rᴬ = retarded(L), advanced(R)
+  # Structured array operations require scalar zero/one units, absent for matrix blocks.
+  Lᴿ = eltype(Lᴿ) <: AbstractMatrix ? Matrix(Lᴿ) : Lᴿ
+  Rᴬ = eltype(Rᴬ) <: AbstractMatrix ? Matrix(Rᴬ) : Rᴬ
+  Lᴿ = Lᴿ .* transpose(ws)
+  Rᴬ = ws .* Rᴬ
+  return TimeOrderedGreenFunction(
+    Lᴿ * lesser(R) + lesser(L) * Rᴬ,
+    Lᴿ * greater(R) + greater(L) * Rᴬ,
+  )
 end
 
 """
@@ -55,16 +54,13 @@ lesser(g::TimeOrderedGreenFunction) = g.L
 """
     advanced(g::AbstractTimeOrderedGreenFunction)
 
-Compute the *advanced* Green function ``G^A = G^< - G^>``.
+Return the advanced component ``G^A(t,t') = \\theta(t'-t)(G^< - G^>)`` with the diagonal included.
 """
 advanced(g::TimeOrderedGreenFunction) = UpperTriangular(lesser(g) - greater(g))
 
 """
     retarded(g::AbstractTimeOrderedGreenFunction)
 
-Compute the *retarded* Green function ``G^R = (G^A)^\\dagger``.
+Return the retarded component ``G^R(t,t') = \\theta(t-t')(G^> - G^<)`` with the diagonal included.
 """
-retarded(g::TimeOrderedGreenFunction) = adjoint(advanced(g))
-
-greater(c::TimeOrderedConvolution) = (retarded(c.L) .* adjoint(c.ws)) * greater(c.R) + greater(c.L) * (c.ws .* advanced(c.R)) |> skew_hermitify!
-lesser(c::TimeOrderedConvolution) = (retarded(c.L) .* adjoint(c.ws)) * lesser(c.R) + lesser(c.L) * (c.ws .* advanced(c.R)) |> skew_hermitify!
+retarded(g::TimeOrderedGreenFunction) = LowerTriangular(greater(g) - lesser(g))
