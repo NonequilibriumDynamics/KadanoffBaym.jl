@@ -9,7 +9,7 @@ for block in eachmatch(r"```julia\n(.*?)\n```"s, source)
 end
 end
 
-function test_hubbard_example(example)
+function test_hubbard_example(example; quadrature=:smooth)
   function initial_data(nup, ndown, n=1)
     gf(value) = GreenFunction(fill(ComplexF64(value), 1, 1, n, n), SkewHermitian)
     GL_u, GG_u = gf(im * nup), gf(-im * (1 - nup))
@@ -27,7 +27,7 @@ function test_hubbard_example(example)
                     (args...) -> example.fd!(model, data, args...),
                     [data.GL_u, data.GG_u, data.GL_d, data.GG_d], (0.0, 0.4);
                     callback=(args...) -> example.second_Born!(model, data, args...),
-                    atol=1e-9, rtol=1e-9, dtini=0.01, dtmax=0.05)
+                    atol=1e-9, rtol=1e-9, dtini=0.01, dtmax=0.05, quadrature)
       @test maximum(abs(data.GL_u[i, j][1] - 0.3im * cis(-(phase(t) - phase(s))))
         for (i, t) in enumerate(sol.t), (j, s) in enumerate(sol.t)) < 2e-8
       @test maximum(abs(data.GG_u[i, j][1] + 0.7im * cis(-(phase(t) - phase(s))))
@@ -67,3 +67,5 @@ function test_hubbard_example(example)
 end
 
 test_hubbard_example(Hubbard2BExample)
+
+test_hubbard_example(Hubbard2BExample; quadrature=:split)

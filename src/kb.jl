@@ -64,6 +64,11 @@ The remaining keywords configure the default Adams method. With another
     at `t2`, using quadratic panels within each branch or trapezoids where
     fewer samples are available. It caps `kmax_vie` at two and `kmax` at
     `kmax_vie + 1`. The panel rule depends only on the grid, including on restart.
+    `:split` uses higher-order interpolation separately on either side of `t2`,
+    with degree at most `kmax_vie`. It removes clustered stencil nodes if the
+    absolute weight sum exceeds 256 times the interval length, and leaves the
+    Adams order limit unchanged. This option can improve cusp-containing kernels
+    but can cost more than `:smooth` on smooth memory problems.
     Callbacks must accept weights as `AbstractVector`; copy them if retaining
     them beyond the evaluation. `sol.w` contains the cumulative unsplit weights.
 
@@ -71,7 +76,7 @@ The remaining keywords configure the default Adams method. With another
 `kbsolve!` mutates `u0` and `v0` and returns `(t=times, w=weights)`.
 The default method uses an Adams predictor followed by one Adams–Moulton
 correction. Memory kernels must be smooth across each quadrature stencil;
-`:piecewise` permits a derivative cusp, but not a jump in the kernel value.
+`:piecewise` and `:split` permit a derivative cusp, but not a jump in the kernel value.
 
 The tolerances do not bound accumulated solution or memory-quadrature error.
 Check convergence by reducing `dtmax` and refining any supplied initial history.
@@ -142,8 +147,15 @@ function (problem::KBProblem)(out, u, times, weights, i)
     problem.callback(times, weights(i, j)..., i, j)
   end
   columns = isempty(out.g) ? 0 : length(first(out.g))
-  Threads.@threads for j in 1:columns
-    problem.fv!(FieldSlice(out.g, j), times, weights(i, j)..., i, j)
+  # Avoid task creation and synchronization when no parallel work is possible.
+  if Threads.nthreads() == 1
+    for j in 1:columns
+      problem.fv!(FieldSlice(out.g, j), times, weights(i, j)..., i, j)
+    end
+  else
+    Threads.@threads for j in 1:columns
+      problem.fv!(FieldSlice(out.g, j), times, weights(i, j)..., i, j)
+    end
   end
   problem.fd!(FieldSlice(out.d, 1), times, weights(i, i)..., i, i)
   if !isempty(out.v)
@@ -185,7 +197,10 @@ function timeloop!(step!, advance!, problem, times, tmax, dt;
       t_next > last(times) || error("Time step $dt cannot advance time from $(last(times)).")
       for functions in (problem.g, problem.v), u in functions
         if n == last(size(u))
-          l = n + ceil(Int, min(50, (tmax - last(times)) / dt))
+          # Fixed-size growth repeatedly copies the full two-time history.
+          # Grow geometrically, bounded by the estimated remaining steps.
+          growth = max(50, cld(n, 4))
+          l = n + ceil(Int, min(growth, (tmax - last(times)) / dt))
           resize!(u, l)
         end
       end

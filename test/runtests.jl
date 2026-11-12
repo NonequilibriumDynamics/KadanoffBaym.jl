@@ -10,6 +10,7 @@ using Test
 
   @testset "Solver" begin
     include("quadrature.jl")
+    include("split.jl")
     include("utils.jl")
     include("vcabm.jl")
     include("kb.jl")

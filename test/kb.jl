@@ -753,3 +753,22 @@ end
   end
   @test grids[1] == grids[2]
 end
+
+@testset "Time-loop storage grows geometrically and preserves accepted values" begin
+  v = GreenFunction(zeros(1), OnePoint)
+  problem = (; g=(), v=(v,))
+  times = [0.0]
+  capacities = Int[]
+  function step!()
+    capacity = length(v)
+    (isempty(capacities) || last(capacities) != capacity) && push!(capacities, capacity)
+    v[length(times)] = last(times)
+    return true, nothing, nothing
+  end
+  KadanoffBaym.timeloop!(step!, () -> nothing, problem, times, 1024.0, 1.0;
+                        qmin=1, qmax=1)
+  @test times == collect(0.0:1024.0)
+  @test v.data == times
+  @test length(capacities) < 16
+  @test last(capacities) == length(times)
+end

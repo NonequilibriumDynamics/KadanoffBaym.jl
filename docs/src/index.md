@@ -173,6 +173,26 @@ error or memory-quadrature error. Check convergence by refining `dtmax` and any
 supplied initial history. Smaller future steps cannot repair unresolved past
 integrals.
 
+For higher-order interpolation on each side of a continuous diagonal cusp,
+`quadrature=:split` is also available. It uses degree at most `kmax_vie` without
+capping the Adams order. A stencil is reduced by removing clustered samples
+when the absolute sum of its weights exceeds 256 times the integration-interval
+length. This limits amplification of sample errors; it does **not** bound the
+quadrature truncation error. Polynomial exactness is determined by the retained
+stencil, and short branches necessarily start at lower degree.
+
+The split weights combine the accepted left-prefix integral with an independent
+right-branch integral. Only the local correction near the split is cached;
+weights are exposed as temporary `AbstractVector`s. Rejected endpoint trials
+recompute all affected corrections, and supplied histories rebuild the same
+grid-based rule. `sol.w` contains this rule's unsplit prefix weights.
+
+This option greatly reduces work on the tested cusp-containing Volterra problem,
+but can require more steps on smooth memory problems. The default remains
+`:smooth`. Compare achieved error and runtime for the relevant kernel, and
+check convergence under grid refinement rather than treating equal tolerances
+as equal solution accuracy.
+
 ### Green Functions
 
 ```@docs
