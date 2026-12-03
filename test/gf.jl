@@ -76,3 +76,23 @@ end
 
   @test gf.data == data
 end
+
+@testset "OnePoint setindex!" begin
+  # g[i, t] = v on a vector-valued one-point function: the last index is the time,
+  # and no symmetry is applied
+  g = GreenFunction(zeros(ComplexF64, N, N), OnePoint)
+  v = 1.0 + 2.0im
+  g[2, N] = v
+  @test g.data[2, N] == v
+  @test g.data[N, 2] == 0
+  @test g[2, N] == v
+
+  # Writing a whole time slice still works
+  b = rand(ComplexF64, N)
+  g[N] = b
+  @test g.data[:, N] == b
+end
+
+@testset "No method ambiguities" begin
+  @test isempty(Test.detect_ambiguities(KadanoffBaym))
+end
