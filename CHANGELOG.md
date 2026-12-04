@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Bug fixes
+- `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method
+  ambiguity error between the generic two-time `setindex!` and the `OnePoint`
+  one. Added a test that the package has no method ambiguities
+
 ## v1.5.1 (2026-11-12)
 
 ### Bug fixes

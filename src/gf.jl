@@ -117,6 +117,12 @@ Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,OnePoint
   G.data[ntuple(i -> Colon(), N-N1)..., Base.front(I)..., last(I)] = v
 end
 
+# Resolves the ambiguity between the two methods above for `g[i, t] = v` on a
+# OnePoint function: the last index is the time, and no symmetry is applied
+Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,OnePoint}, v, i1::Int, i2::Int) where {T,N,A}
+  G.data[ntuple(i -> Colon(), Val(N - 2))..., i1, i2] = v
+end
+
 for g in (:GreenFunction,)
   for f in (:-, :conj, :real, :imag, :adjoint, :transpose, :zero)
     @eval (Base.$f)(G::$g{T,N,A,U}) where {T,N,A,U} = $g(Base.$f(G.data), U)
