@@ -11,6 +11,11 @@
 - Correct odd-grid Wigner lag sampling, Float32 output, and Fourier spacing. Document the unchanged Fourier convention and the information omitted by the discrete Wigner representation.
 - Correct Hubbard Hartree signs and time-local interaction vertices in the examples. Solve T-matrix endpoint equations directly with an LU factorization.
 
+### Bug fixes
+- `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method
+  ambiguity error between the generic two-time `setindex!` and the `OnePoint`
+  one. Added a test that the package has no method ambiguities
+
 ### Implementation and validation
 - Avoid thread-launch overhead in single-threaded runs and grow history storage geometrically to reduce repeated copying, without changing numerical stepping or quadrature.
 - Remove RecursiveArrayTools. Store fixed columns, the moving diagonal, and one-time fields separately, with accepted Newton differences and reusable numerical buffers. Preserve independent history for nested field values.
@@ -20,6 +25,14 @@
 ### Compatibility notes
 - RHS assignment `out[a] = value` now copies into field-owned storage and preserves its axes and element type. Use `out[a] .= value` to write directly; reusable workspaces must be local to each thread. Corrected error control can change adaptive grids at the same tolerances. `callback` also runs on the initial row to initialize auxiliary quantities.
 - Packed matrix-valued GreenFunctions now expose the two time axes as their array dimensions. Whole-container transpose/adjoint use Base views; arithmetic returns ordinary arrays when the original symmetry is not preserved. In particular, `imag` of a skew-Hermitian GreenFunction is symmetric, and non-real scalar scaling returns an ordinary array. Code relying on exact result types or `.data` after these operations may need adjustment.
+
+## v1.5.1 (2026-11-12)
+
+### Bug fixes
+- Fixed the corrector in the first Adams step, which added the increment twice
+  (`u1 = u0 + h (f0 + f1)` instead of the trapezoidal `u1 = u0 + h/2 (f0 + f1)`).
+  Solutions now differ slightly from v1.5.0, because the error in the first step
+  propagated to later times (#35)
 
 ## v1.5.0 (2026-06-18)
 
