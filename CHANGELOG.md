@@ -12,11 +12,13 @@
 - Correct Hubbard Hartree signs and time-local interaction vertices in the examples. Solve T-matrix endpoint equations directly with an LU factorization.
 
 ### Bug fixes
+- Fix in-place broadcast scaling for multidimensional `OnePoint` fields and prevent mirrored writes from scaling the same value twice or erasing a causal response.
 - `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method
   ambiguity error between the generic two-time `setindex!` and the `OnePoint`
   one. Added a test that the package has no method ambiguities
 
 ### Implementation and validation
+- Support element and range writes on `Symmetrical` and `SkewHermitian` GreenFunctions. Custom types can opt in with `KadanoffBaym.ElementwiseSymmetry` and `KadanoffBaym.mirror_indices`.
 - Avoid thread-launch overhead in single-threaded runs and grow history storage geometrically to reduce repeated copying, without changing numerical stepping or quadrature.
 - Remove RecursiveArrayTools. Store fixed columns, the moving diagonal, and one-time fields separately, with accepted Newton differences and reusable numerical buffers. Preserve independent history for nested field values.
 - Separate the two-time equations and shared time loop from Adams integration. The `solver` keyword accepts methods that supply their own trial history and memory quadrature.

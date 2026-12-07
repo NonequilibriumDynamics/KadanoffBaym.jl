@@ -334,6 +334,134 @@ end
   @test gf.data == data
 end
 
+struct TestResponse <: KadanoffBaym.ElementwiseSymmetry end
+KadanoffBaym.symmetry(::Type{TestResponse}) = zero
+KadanoffBaym.mirror_indices(::Type{TestResponse}, I::Tuple) = I
+
+struct MissingMirror <: KadanoffBaym.ElementwiseSymmetry end
+KadanoffBaym.symmetry(::Type{MissingMirror}) = identity
+
+struct InvalidMirror <: KadanoffBaym.ElementwiseSymmetry end
+KadanoffBaym.symmetry(::Type{InvalidMirror}) = identity
+KadanoffBaym.mirror_indices(::Type{InvalidMirror}, I::Tuple) = (I[1] + 1,)
+
+@testset "Element writes agree with time blocks" begin
+  M = ComplexF64[1+2im 3-4im; 5+6im 7-8im]
+  for U in (Symmetrical, SkewHermitian), (t, s) in ((3, 1), (1, 3))
+    G = GreenFunction(zeros(ComplexF32, 2, 2, 3, 3), U)
+    H = copy(G)
+    H[t, s] = M
+    for j in 1:2, i in 1:2
+      @test setindex!(G, M[i, j], i, j, t, s) === G
+    end
+    @test G.data == H.data
+
+    G[1, 2, t, t] = 2 + 3im
+    @test G[2, 1, t, t] == (U === Symmetrical ? 2 + 3im : -2 + 3im)
+    G[CartesianIndex(1, 1, t, t)] = 4im
+    @test G[1, 1, t, t] == 4im
+
+    V = GreenFunction(zeros(ComplexF32, 2, 3, 3), U)
+    V[2, t, s] = 2 + 3im
+    @test V[2, s, t] == (U === Symmetrical ? 2 + 3im : -2 + 3im)
+    @test iszero(V[1, :, :])
+  end
+
+  # Negating the input before conversion would wrap to UInt8(255).
+  G = GreenFunction(zeros(3, 3), SkewHermitian)
+  G[1, 2] = UInt8(1)
+  @test G[2, 1] == -1.0
+  G = GreenFunction(zeros(2, 2, 3, 3), SkewHermitian)
+  G[1, 2, 3, 1] = UInt8(1)
+  @test G[2, 1, 1, 3] == -1.0
+end
+
+@testset "Range writes and in-place updates" begin
+  R = GreenFunction(ones(2, 2, 3, 3), TestResponse)
+  values = reshape(1:12, 2, 2, 3)
+  R[:, :, 3, 1:3] .= values
+  @test R[:, :, 3, 1:3] == values
+  @test iszero(R[:, :, 1:2, 3])
+  @test R[3, 3] == values[:, :, 3]
+  R[1, 2, 2, 2] = 4
+  @test R[2, 1, 2, 2] == 1
+
+  for U in (Symmetrical, SkewHermitian)
+    G = GreenFunction(zeros(ComplexF64, 2, 2, 3, 3), U)
+    G[:, :, 3, 1:2] .= values[:, :, 1:2]
+    @test G[1, 3] == KadanoffBaym.symmetry(U)(values[:, :, 1])
+    @test G[2, 3] == KadanoffBaym.symmetry(U)(values[:, :, 2])
+    before = copy(G.data)
+    G[:, :, 3, 1:2] .= view(G, :, :, 1:2, 3)
+    @test G[:, :, 3, 1:2] == before[:, :, 1:2, 3]
+    @test G[:, :, 1:2, 3] == before[:, :, 3, 1:2]
+    G[1, 2, 3, 3] = 1+2im
+    before = copy(G.data)
+    G .*= 2
+    @test G.data == 2before
+    block = view(G, :, :, 3, 3)
+    block .*= 2
+    @test G[3, 3] == 4before[:, :, 3, 3]
+    before = copy(G.data)
+    G .= 2 .* G.data
+    @test G.data == 2before
+  end
+end
+
+@testset "Broadcast scaling preserves one-time and two-time values" begin
+  for dims in ((3,), (2, 3), (2, 2, 3))
+    G = GreenFunction(reshape(collect(1.0:prod(dims)), dims), OnePoint)
+    before = copy(G.data)
+    G .*= 2
+    @test G.data == 2before
+    G .= G .* 2
+    @test G.data == 4before
+  end
+  P = GreenFunction(ones(2, 3), OnePoint)
+  P[2] .*= 2
+  @test P.data == [1 2 1; 1 2 1]
+
+  for U in (Symmetrical, SkewHermitian, TestResponse)
+    G = GreenFunction(zeros(ComplexF64, 2, 2, 3, 3), U)
+    G[1, 2, 3, 1] = 7
+    G[1, 2, 2, 2] = 1+2im
+    before = copy(G.data)
+    scaled = G .* 2
+    @test scaled isa Array
+    @test scaled == 2before
+    @test G.data == before
+    H = copy(G)
+    H .= G .* 2
+    @test H.data == scaled
+    G .*= 2
+    @test G.data == scaled
+    G .= G .* 2
+    @test G.data == 4before
+    G[3, 1] .*= 2
+    @test G[3, 1] == 8before[:, :, 3, 1]
+    @test G[1, 3] == 8before[:, :, 1, 3]
+    @test G[2, 2] == 4before[:, :, 2, 2]
+  end
+end
+
+@testset "Invalid element mirrors fail before mutation" begin
+  G = GreenFunction(zeros(2, 2, 3, 3), MissingMirror)
+  @test_throws MethodError (G[1, 2, 3, 1] = 7)
+  @test iszero(G.data)
+  G = GreenFunction(zeros(2, 3, 3), InvalidMirror)
+  @test_throws BoundsError (@inbounds G[2, 3, 1] = 7)
+  @test iszero(G.data)
+  G = GreenFunction(zeros(2, 3, 3, 3), Symmetrical)
+  @test_throws DimensionMismatch (G[1, 3, 3, 1] = 7)
+  @test iszero(G.data)
+  G = GreenFunction(zeros(2, 2, 2, 3, 3), SkewHermitian)
+  @test_throws MethodError (G[1, 2, 1, 3, 1] = 7)
+  @test iszero(G.data)
+  G = GreenFunction(zeros(2, 2, 3, 3), ConjugateTestSymmetry)
+  @test_throws Base.CanonicalIndexError (G[1, 2, 3, 1] = 7)
+  @test iszero(G.data)
+end
+
 @testset "OnePoint setindex!" begin
   # g[i, t] = v on a vector-valued one-point function: the last index is the time,
   # and no symmetry is applied

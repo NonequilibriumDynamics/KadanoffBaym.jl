@@ -200,6 +200,8 @@ GreenFunction
 Symmetrical
 SkewHermitian
 OnePoint
+KadanoffBaym.ElementwiseSymmetry
+KadanoffBaym.mirror_indices
 ```
 
 ### Wigner Transformation
