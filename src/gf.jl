@@ -1,15 +1,14 @@
-abstract type AbstractSymmetry end
+using Base: @propagate_inbounds
+
 abstract type AbstractGreenFunction{T,N} <: AbstractArray{T,N} end
+abstract type AbstractSymmetry end
 
 """
     KadanoffBaym.ElementwiseSymmetry <: KadanoffBaym.AbstractSymmetry
 
-Opt a two-time field into writes such as `G[a, b, t, s] = x`. Define both
-`KadanoffBaym.symmetry(::Type{S})` and [`KadanoffBaym.mirror_indices`](@ref)
-for the new type `S`. The function returned by `symmetry(S)` must transform
-both a whole time block and one stored element. The two rules must agree.
-
-For example, a causal response written **only for `t ≥ s`** can use
+Define how to transform the value (`symmetry`) and where to write it
+([`KadanoffBaym.mirror_indices`](@ref)). The same transformation must work
+on a whole block and on one entry.
 
 ```julia
 struct Response <: KadanoffBaym.ElementwiseSymmetry end
@@ -17,287 +16,189 @@ KadanoffBaym.symmetry(::Type{Response}) = zero
 KadanoffBaym.mirror_indices(::Type{Response}, I::Tuple) = I
 ```
 
-This rule zeros the opposite time triangle on each off-diagonal write.
-Whole-field updates such as `R .*= 2` use the lower time triangle. For
-individual writes and views, keep `t ≥ s`. Even writing zero at `t < s`
-would erase the corresponding response at `(s, t)`.
+This causal response sets the opposite time order to zero. Write only at
+`t ≥ s` to avoid erasing the response at `(s,t)`.
 """
 abstract type ElementwiseSymmetry <: AbstractSymmetry end
 
-"""
-    Symmetrical
-
-Exchange the time arguments and transpose the stored value:
-
-``G(t,t') = G(t',t)^\\top``
-
-For scalars this only exchanges the times; for matrices it also exchanges the
-internal indices, ``G_{ab}(t,t') = G_{ba}(t',t)``.
-"""
+"""Writing `G[t,s] = A` sets `G[s,t] = transpose(A)` for `t ≠ s`."""
 struct Symmetrical <: ElementwiseSymmetry end
 
-"""
-    SkewHermitian
-
-Exchange the time arguments and take the negative adjoint of the stored value:
-
-``G(t,t') = -G(t',t)^\\dagger``
-
-For scalars the adjoint is complex conjugation; for matrices,
-``G_{ab}(t,t') = -\\overline{G_{ba}(t',t)}``.
-"""
+"""Writing `G[t,s] = A` sets `G[s,t] = -adjoint(A)` for `t ≠ s`."""
 struct SkewHermitian <: ElementwiseSymmetry end
 
 """
-    OnePoint
-
-A single-time field, with time on the last axis and no time-exchange symmetry.
+A single time axis, stored last. For `p = GreenFunction(zeros(2, 10), OnePoint)`,
+`p[t]` is a two-element vector and `p[i,t]` is one entry.
 """
 struct OnePoint <: AbstractSymmetry end
 
-@inline symmetry(::Type{<:AbstractSymmetry}) = error("Not defined")
-@inline symmetry(::Type{Symmetrical}) = transpose
-@inline symmetry(::Type{SkewHermitian}) = (-) ∘ adjoint
+const _Transposing = Union{Symmetrical,SkewHermitian}
+symmetry(::Type{Symmetrical}) = transpose
+symmetry(::Type{SkewHermitian}) = (-) ∘ adjoint
 
 """
     KadanoffBaym.mirror_indices(::Type{S}, I::Tuple)
 
-Return the internal indices of the partner of `G[I..., t, s]`. The result
-must be a tuple of the same number of `Int` indices. The setter exchanges
-the two times. There is no default mapping for custom symmetries.
-
-`Symmetrical` and `SkewHermitian` exchange the two matrix indices and leave
-the single index of a vector unchanged. For scalar or block elements in
-a two-dimensional array the tuple is empty.
+For `G[i,j,t,s]`, return `(j,i)` to swap the matrix indices or `(i,j)` to
+keep them. The times swap automatically. For a scalar, return `()`.
+Preserve the tuple type and ensure that applying the rule twice recovers `I`.
 """
 function mirror_indices end
-@inline mirror_indices(::Type{<:Union{Symmetrical,SkewHermitian}}, I::Union{Tuple{},Tuple{Int},Tuple{Int,Int}}) = reverse(I)
+mirror_indices(::Type{<:_Transposing}, I::Union{Tuple{},Tuple{Int},Tuple{Int,Int}}) = reverse(I)
 
 """
-    GreenFunction(g::AbstractArray, s::Type{<:AbstractSymmetry})
+    GreenFunction(data, symmetry)
 
-A two-time field with time on the last two axes of `g`. `Symmetrical` uses
-transpose under time exchange; `SkewHermitian` uses negative adjoint. These
-act on the whole value, including internal matrix indices. The two time axes
-must have equal lengths. `OnePoint` instead has a single time axis, the last axis.
+Wrap `data` without copying. The last two axes index the same time grid.
+Writing `G[t,s]` also updates `G[s,t]` according to the symmetry.
+For a single time axis, use [`OnePoint`](@ref).
 
-Missing leading indices are treated as colons: for a four-dimensional array,
-`G[i,j] == g[:,:,i,j]`. Assign two-time fields by time coordinates, `G[i,j] = v`.
-Off-diagonal assignment also stores the converted value at `(j,i)` with the
-declared symmetry.
-
-`Symmetrical`, `SkewHermitian` and custom [`KadanoffBaym.ElementwiseSymmetry`](@ref)
-types also accept full element indices. For example, `G[a,b,t,s] = x` with
-`Symmetrical` also writes `G[b,a,s,t]`, even at equal times if `a != b`.
-An element that maps to itself is stored once. Range assignments such as
-`G[:,:,t,1:t] .= blocks` write individual elements. When assigning both
-members of a mirrored pair, supply mutually consistent values.
-
-`G .* 2` returns an ordinary array and leaves `G` unchanged. Whole-field
-broadcasts such as `G .*= 2` evaluate aliased inputs into temporary storage
-and write the lower time triangle, with the exchange rule supplying the
-upper triangle. For dense four-dimensional storage, `G[t,s] .*= 2` updates
-the same block as `G[:,:,t,s] .*= 2`. Use an operation that preserves the
-declared symmetry.
-
-`end` follows the underlying axes, so the last time block is `G[n,n]` with
-`n = lastindex(G, ndims(G))`.
-
-`g` may be a dense array, a view, or a matrix of matrix blocks (including sparse
-blocks). Dense `Array` storage supports `resize!`. Both time triangles are
-stored, and `G.data === g`: construction does not copy or project the input.
-For two-time fields, supply compatible time axes and values satisfying the
-symmetry, including diagonal values with `v == symmetry(s)(v)`. Whole-block
-diagonal assignment does not enforce this. Mutating `.data` or a returned
-mutable block bypasses symmetry updates.
-
-The built-in exchange rules support scalars, vectors and square matrices.
-Other value shapes require a shape-preserving involution (applying it twice
-returns the original value). For example:
 ```julia
-struct MySymmetry <: KadanoffBaym.AbstractSymmetry end
-KadanoffBaym.symmetry(::Type{MySymmetry}) = conj
-```
+using KadanoffBaym
 
-`imag(G)` is `Symmetrical` when `G` is `SkewHermitian`. Real scalar scaling
-preserves skew-Hermitian symmetry; scaling or division by a scalar whose type
-is not `Real` returns an ordinary array, even if its imaginary part is zero.
-Arithmetic for custom symmetries follows Base array behavior. Whole-container
-`transpose` and `adjoint` likewise return ordinary Base views where defined
-(vectors and matrices); use `adjoint(G[i,j])` to transform a value block.
-
-# Example
-```julia
 G = GreenFunction(zeros(ComplexF64, 2, 2, 3, 3), SkewHermitian)
-G[2,1] = [im 1; 2 3im]
-G[1,2] == -adjoint(G[2,1])
+G[3, 1] = [1 2; 3 4]       # Set the whole matrix
+@assert G[1, 3] == -adjoint(G[3, 1])
+
+G[1, 2, 3, 1] = 5 + im     # Change one entry
+@assert G[2, 1, 1, 3] == -5 + im
 ```
+
+Here `G[t,s]` reads a copy of `data[:,:,t,s]`. Write through `G` to keep
+both time orders in sync. Use `G[t,1:t] .*= 2` to scale a row up to time
+`t`, or `G .*= 2` to scale the whole field. `G .* 2` returns a new array.
+
+At equal times, `G[t,t] = A` stores `A` as given, so it must already satisfy
+the symmetry. Writing a single entry still updates its partner.
 """
 mutable struct GreenFunction{T,N,A,U<:AbstractSymmetry} <: AbstractGreenFunction{T,N}
   data::A
 end
 
-function GreenFunction(G::AbstractArray, U::Type{<:AbstractSymmetry})
-  if U <: Union{Symmetrical,SkewHermitian}
-    @assert ==(last2(size(G)...)...) "Time dimension ($(last2(size(G)...))) must be a square"
-  end
-  return GreenFunction{eltype(G),ndims(G),typeof(G),U}(G)
-end
-
-@inline Base.size(G::GreenFunction, I...) = size(G.data, I...)
-@inline Base.axes(G::GreenFunction, I...) = axes(G.data, I...)
-
-Base.copy(G::GreenFunction{T,N,A,U}) where {T,N,A,U} = GreenFunction(copy(G.data), U)
-
-@inline Base.getindex(::GreenFunction{T,N,A,U}, I) where {T,N,A,U} = error("Single indexing not allowed")
-Base.@propagate_inbounds Base.getindex(G::GreenFunction{T,N}, I::CartesianIndex{N}) where {T,N} = G.data[I]
-Base.@propagate_inbounds Base.getindex(G::GreenFunction{T,N,A,U}, I::Vararg{Any,N1}) where {T,N,A,U,N1} = G.data[ntuple(i -> Colon(), N-N1)..., I...]
-
-# A dotted assignment to a time block needs a view. A normal read with
-# omitted leading indices returns a copy of that block.
-Base.@propagate_inbounds function Base.dotview(G::GreenFunction{T,N,A,U}, I::Vararg{Int,M}) where {T,N,A,U<:Union{ElementwiseSymmetry,OnePoint},M}
-  if (U === OnePoint ? 1 : 2) <= M < N
-    return view(G, ntuple(_ -> Colon(), Val(N - M))..., I...)
-  end
-  return getindex(G, I...)
-end
-
-Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,U}, v, I::Vararg{Int,N}) where {T,N,A,U<:ElementwiseSymmetry}
-  if U <: Union{Symmetrical,SkewHermitian} && N == 4
-    axes(G, 1) == axes(G, 2) || throw(DimensionMismatch("time-exchanged blocks must have transposed axes"))
-  end
-  t, t′ = last2(I...)
-  internal = front2(I...)
-  partner = mirror_indices(U, internal)::typeof(internal)
-  J = (partner..., t′, t)
-  # Base may elide the source bounds check during broadcast. The user-defined
-  # partner still needs its own check before either location is changed.
-  J == I || checkbounds(G.data, J...)
-  G.data[I...] = Base.unalias(G.data, v)
-  if J != I
-    @inbounds G.data[J...] = symmetry(U)(G.data[I...])
-  end
-  return G
-end
-
-const _ElementwiseGF = GreenFunction{T,N,A,U} where {T,N,A,U<:ElementwiseSymmetry}
+# Dispatch on the symmetry independently of the shape and storage.
+const _GF{U,N} = GreenFunction{T,N,A,U} where {T,A}
+const _BuiltinGF = _GF{<:Union{_Transposing,OnePoint}}
+const _ElementwiseGF{N} = _GF{<:ElementwiseSymmetry,N}
 const _MirroredView = SubArray{<:Any,<:Any,<:_ElementwiseGF}
-Base.dataids(G::_ElementwiseGF) = Base.dataids(G.data)
-Base.unaliascopy(G::_ElementwiseGF) = typeof(G)(Base.unaliascopy(G.data))
 
-# A write can change a later input to G .*= 2 or a source in the opposite
-# time triangle. Evaluate an aliased broadcast before writing any mirrors.
-_aliases_field(G, x) = Base.mightalias(G, x)
-_aliases_field(G, bc::Base.Broadcast.Broadcasted) = any(x -> _aliases_field(G, x), bc.args)
-function Base.copyto!(G::_ElementwiseGF, bc::Base.Broadcast.Broadcasted{Nothing})
-  axes(G) == axes(bc) || throw(DimensionMismatch("broadcast axes must match the GreenFunction"))
-  src = _aliases_field(G, bc) ? copyto!(similar(G), bc) : bc
-  # A second write from the upper triangle would erase a causal response.
-  for I in CartesianIndices(G)
-    t, s = last2(Tuple(I)...)
-    t >= s && (G[I] = src[I])
+function GreenFunction(data::AbstractArray{T,N}, U::Type{<:AbstractSymmetry}) where {T,N}
+  if U <: _Transposing
+    @assert N >= 2 && axes(data, N - 1) == axes(data, N) "Time axes must match"
+  end
+  return GreenFunction{T,N,typeof(data),U}(data)
+end
+
+Base.size(G::GreenFunction) = size(G.data)
+Base.axes(G::GreenFunction) = axes(G.data)
+Base.show(io::IO, G::GreenFunction) = show(io, G.data)
+_wrap(::_GF{U}, data) where U = GreenFunction(data, U)
+Base.copy(G::GreenFunction) = _wrap(G, copy(G.data))
+
+# Missing leading indices denote entire value axes.
+_time_ndims(G) = G isa _GF{OnePoint} ? 1 : 2
+@inline function _indices(G, I)
+  n = length(Base.index_ndims(I...))
+  n == 1 && _time_ndims(G) == 2 && error("Single indexing not allowed")
+  return (ntuple(_ -> Colon(), Val(ndims(G) - n))..., I...)
+end
+@propagate_inbounds Base.getindex(G::GreenFunction, I...) = G.data[_indices(G, I)...]
+@propagate_inbounds Base.dotview(G::Union{_ElementwiseGF,_GF{OnePoint}}, I...) =
+  @views G[_indices(G, I)...]
+
+# Each assignment specifies a source and, optionally, its partner.
+# The second method disambiguates one-point G[i,t] from a time block.
+@propagate_inbounds Base.setindex!(G::_GF{OnePoint}, v, I...) = _write!(G, v, I)
+@propagate_inbounds Base.setindex!(G::_GF{OnePoint}, v, i::Int, t::Int) = _write!(G, v, (i, t))
+@propagate_inbounds Base.setindex!(G::GreenFunction, v, t::Int, s::Int) = _write!(G, v, (t, s), (s, t))
+@propagate_inbounds Base.setindex!(G::_ElementwiseGF, v, I::CartesianIndex) = setindex!(G, v, Tuple(I)...)
+@propagate_inbounds Base.setindex!(G::_ElementwiseGF{N}, v, I::Vararg{Int,N}) where N =
+  _write!(G, v, I, _partner(G, I))
+
+@inline function _partner(G::_GF{U}, I) where U
+  internal = I[1:end-2]
+  partner = mirror_indices(U, internal)::typeof(internal)
+  J = (partner..., I[end], I[end-1])
+  # A custom rule can produce an invalid partner even for an inbounds source.
+  U <: _Transposing || checkbounds(G.data, J...)
+  return J
+end
+
+@propagate_inbounds function _write!(G::_GF{U}, v, I, J=I) where U
+  # A whole equal-time block is stored as supplied.
+  if G isa _GF{<:_Transposing,4} && (length(I) == 4 || I !== J)
+    axes(G, 1) == axes(G, 2) || throw(DimensionMismatch("time-exchanged blocks must be square"))
+  end
+  src = _indices(G, I)
+  G.data[src...] = v
+  if I !== J
+    # Mirror the converted value, including any reshaping performed by assignment.
+    @views _mirror!(U, G.data, _indices(G, J), G.data[src...])
   end
   return G
 end
 
-function Base.copyto!(dest::_MirroredView, bc::Base.Broadcast.Broadcasted{Nothing})
-  if _aliases_field(parent(dest), bc)
-    return copyto!(dest, copyto!(similar(dest), bc))
+@inline _mirror!(U, data, dst, x) = (data[dst...] = symmetry(U)(x))
+
+# Transpose lazily and apply the scalar rule without allocating a matrix.
+@inline function _mirror!(U::Type{<:_Transposing}, data::AbstractArray{<:Number}, dst, x::AbstractMatrix)
+  map!(symmetry(U), view(data, dst...), transpose(x))
+end
+
+Base.dataids(G::GreenFunction) = Base.dataids(G.data)
+Base.unaliascopy(G::GreenFunction) = typeof(G)(Base.unaliascopy(G.data))
+
+# An indirect read can alias either member of a pair, even for disjoint views.
+function _needs_snapshot(dest, x)
+  dest === x && dest isa GreenFunction && dest.data isa Array && return false
+  return Base.mightalias(parent(dest), x)
+end
+_needs_snapshot(dest, bc::Base.Broadcast.Broadcasted) = any(x -> _needs_snapshot(dest, x), bc.args)
+
+function Base.copyto!(dest::Union{_ElementwiseGF,_MirroredView}, bc::Base.Broadcast.Broadcasted{Nothing})
+  axes(dest) == axes(bc) || throw(DimensionMismatch("broadcast axes must match the destination"))
+  _needs_snapshot(dest, bc) && return _assign!(dest, copyto!(similar(dest), bc))
+  return _assign!(dest, bc)
+end
+
+# The first member of each pair in Cartesian order is in the lower time triangle.
+function _assign!(dest, src)
+  @inbounds for I in CartesianIndices(dest)
+    dest isa GreenFunction && I > CartesianIndex(_partner(dest, Tuple(I))) && continue
+    dest[I] = src[I]
   end
-  return invoke(copyto!, Tuple{AbstractArray,Base.Broadcast.Broadcasted{Nothing}}, dest, bc)
+  return dest
 end
 
-Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,U}, v, i1::Int, i2::Int) where {T,N,A,U}
-  v = Base.unalias(G.data, v)
-  G.data[ntuple(i -> Colon(), Val(N - 2))..., i1, i2] = v
+# Julia lowers a scalar broadcast to fill!. Use the same order as array broadcasts.
+Base.fill!(G::_ElementwiseGF, x) = broadcast!(Returns(x), G)
 
-  if i1 != i2
-    @views G.data[ntuple(i -> Colon(), Val(N - 2))..., i2, i1] = symmetry(U)(G.data[ntuple(i -> Colon(), Val(N - 2))..., i1, i2])
-  end
-end
+# Custom symmetries inherit ordinary array arithmetic.
+Base.:-(G::_BuiltinGF) = _wrap(G, -G.data)
+Base.conj(G::_BuiltinGF) = _wrap(G, conj(G.data))
+Base.real(G::_BuiltinGF) = _wrap(G, real(G.data))
+Base.zero(G::_BuiltinGF) = _wrap(G, zero(G.data))
+Base.imag(G::_BuiltinGF) = _wrap(G, imag(G.data))
+Base.imag(G::_GF{SkewHermitian}) = GreenFunction(imag(G.data), Symmetrical)
 
-Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,4,A,U}, v::AbstractMatrix, i1::Int, i2::Int) where {T<:Number,A,U<:Union{Symmetrical,SkewHermitian}}
-  v = Base.unalias(G.data, v)
-  Base.setindex_shape_check(v, size(G.data, 1), size(G.data, 2))
-  stored = @view G.data[:, :, i1, i2]
-  copyto!(stored, v)
-  if i1 != i2
-    mirror = @view G.data[:, :, i2, i1]
-    axes(mirror) == reverse(axes(stored)) || throw(DimensionMismatch("time-exchanged blocks must have transposed axes"))
-    @inbounds for a in axes(stored, 1), b in axes(stored, 2)
-      mirror[b, a] = symmetry(U)(stored[a, b])
-    end
-  end
-end
-
-Base.@propagate_inbounds Base.getindex(G::GreenFunction{T,N,A,OnePoint}, I::Vararg{Any,N1}) where {T,N,A,N1} = G.data[ntuple(i -> Colon(), N-N1)..., I...]
-Base.@propagate_inbounds Base.getindex(G::GreenFunction{T,N,A,OnePoint}, I::CartesianIndex{N}) where {T,N,A} = G.data[I]
-
-Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,OnePoint}, v, I::CartesianIndex{N}) where {T,N,A}
-  G.data[I] = v
-  return G
-end
-
-Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,OnePoint}, v, I::Vararg{Any,N1}) where {T,N,A,N1}
-  G.data[ntuple(i -> Colon(), N-N1)..., I...] = v
-end
-
-# Resolves the ambiguity between the two methods above for `g[i, t] = v` on a
-# OnePoint function: the last index is the time, and no symmetry is applied
-Base.@propagate_inbounds function Base.setindex!(G::GreenFunction{T,N,A,OnePoint}, v, i1::Int, i2::Int) where {T,N,A}
-  G.data[ntuple(i -> Colon(), Val(N - 2))..., i1, i2] = v
-end
-
-for f in (:-, :conj, :real, :imag, :zero)
-  @eval Base.$f(G::GreenFunction{T,N,A,U}) where {T,N,A,U<:Union{Symmetrical,SkewHermitian,OnePoint}} = GreenFunction(Base.$f(G.data), U)
-end
-
-for f in (:/, :\, :*)
-  if f != :/
-    @eval Base.$f(a::Number, G::GreenFunction{T,N,A,U}) where {T,N,A,U<:Union{Symmetrical,SkewHermitian,OnePoint}} = GreenFunction(Base.$f(a, G.data), U)
-  end
-  if f != :\
-    @eval Base.$f(G::GreenFunction{T,N,A,U}, b::Number) where {T,N,A,U<:Union{Symmetrical,SkewHermitian,OnePoint}} = GreenFunction(Base.$f(G.data, b), U)
-  end
-end
-
-Base.imag(G::GreenFunction{T,N,A,SkewHermitian}) where {T,N,A} = GreenFunction(imag(G.data), Symmetrical)
-
-for f in (:*, :\)
-  @eval Base.$f(a::Number, G::GreenFunction{T,N,A,SkewHermitian}) where {T,N,A} = Base.$f(a, G.data)
-  @eval Base.$f(a::Real, G::GreenFunction{T,N,A,SkewHermitian}) where {T,N,A} = GreenFunction(Base.$f(a, G.data), SkewHermitian)
-end
-for f in (:*, :/)
-  @eval Base.$f(G::GreenFunction{T,N,A,SkewHermitian}, a::Number) where {T,N,A} = Base.$f(G.data, a)
-  @eval Base.$f(G::GreenFunction{T,N,A,SkewHermitian}, a::Real) where {T,N,A} = GreenFunction(Base.$f(G.data, a), SkewHermitian)
-end
-
-Base.show(io::IO, x::GreenFunction) = show(io, x.data)
+_scaled(G, a, data) = G isa _GF{SkewHermitian} && !(a isa Real) ? data : _wrap(G, data)
+Base.:*(G::_BuiltinGF, a::Number) = _scaled(G, a, G.data * a)
+Base.:*(a::Number, G::_BuiltinGF) = _scaled(G, a, a * G.data)
+Base.:/(G::_BuiltinGF, a::Number) = _scaled(G, a, G.data / a)
+Base.:\(a::Number, G::_BuiltinGF) = _scaled(G, a, a \ G.data)
 
 function Base.resize!(G::GreenFunction, t::Int)
-  last2(size(G)...) == (t, t) && return G
-  G.data = _resize!(G.data, t)
+  d = ndims(G) - _time_ndims(G) + 1  # First time axis
+  dims = ntuple(i -> i < d ? size(G, i) : t, Val(ndims(G)))
+  size(G) == dims && return G
+  data = similar(G.data, dims)
+  # Copy contiguous time columns, preserving unassigned blocks. OnePoint has one column.
+  old, new = prod(size(G)[1:d]), prod(dims[1:d])
+  for j in 0:(min(size(G, d + 1), size(data, d + 1)) - 1)
+    copyto!(data, 1 + j * new, G.data, 1 + j * old, min(old, new))
+  end
+  G.data = data
   return G
-end
-
-function _resize!(a::Array{T,N}, t::Int) where {T,N}
-  a′ = Array{T,N}(undef, front2(size(a)...)..., t, t)
-
-  k = min(last(size(a)), t)
-  @views a′[ntuple(i -> Colon(), N-2)..., 1:k, 1:k] .= a[ntuple(i -> Colon(), N-2)..., 1:k, 1:k]
-
-  return a′
-end
-
-function Base.resize!(g::GreenFunction{T,N,A,OnePoint}, t::Int) where {T,N,A}
-  last(size(g)) == t && return g
-  a′ = Array{T,N}(undef, Base.front(size(g))..., t)
-
-  k = min(last(size(g)), t)
-  @views a′[ntuple(i -> Colon(), N-1)..., 1:k] .= g.data[ntuple(i -> Colon(), N-1)..., 1:k]
-
-  g.data = a′
-  return g
 end
 
 """
@@ -308,39 +209,26 @@ scalar or matrix values: `size(G) == (nt, nt)`, while `size(G[i,j])` describes
 the internal value shape. Diagonal values must be skew-Hermitian.
 """
 struct SkewHermitianArray{T} <: AbstractGreenFunction{T,2}
-  data::Vector{Vector{T}}
-
-  function SkewHermitianArray(a::T) where {T<:Union{Number,AbstractArray}}
-    return new{T}([[a]])
-  end
+  data::Vector{Vector{T}}  # Row i stores columns 1:i.
+  SkewHermitianArray(a::T) where {T<:Union{Number,AbstractArray}} = new{T}([[a]])
 end
 
 @inline Base.size(a::SkewHermitianArray) = (length(a.data), length(a.data))
 
-@inline function Base.getindex(a::SkewHermitianArray{T}, i::Int, j::Int) where {T}
-  return (i >= j) ? a.data[i - j + 1][j] : convert(T, .-adjoint(a.data[j - i + 1][i]))
+@inline function Base.getindex(a::SkewHermitianArray{T}, i::Int, j::Int) where T
+  return i >= j ? a.data[i][j] : convert(T, -adjoint(a.data[j][i]))
 end
 
 @inline function Base.setindex!(a::SkewHermitianArray, v, i::Int, j::Int)
-  if i >= j
-    a.data[i - j + 1][j] = v
-  else
-    a.data[j - i + 1][i] = -adjoint(v)
-  end
+  a.data[max(i, j)][min(i, j)] = i >= j ? v : -adjoint(v)
+  return a
 end
 
-Base.resize!(A::SkewHermitianArray, t::Int) = (_resize!(A, t); A)
-
-function _resize!(a::SkewHermitianArray{T}, t::Int) where {T}
-  l = length(a.data)
-  l == t && return
-
+function Base.resize!(a::SkewHermitianArray{T}, t::Int) where T
+  n = length(a.data)
   resize!(a.data, t)
-
-  for k in 1:min(l, t)
-    resize!(a.data[k], t - k + 1)
+  for i in n+1:t
+    a.data[i] = Vector{T}(undef, i)
   end
-  for k in (min(l, t) + 1):t
-    a.data[k] = Array{T}(undef, t - k + 1)
-  end
+  return a
 end

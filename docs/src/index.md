@@ -181,6 +181,15 @@ GreenFunction
 Symmetrical
 SkewHermitian
 OnePoint
+```
+
+#### Custom symmetries
+
+For whole blocks, define a subtype `S` of `KadanoffBaym.AbstractSymmetry`.
+`KadanoffBaym.symmetry(::Type{S})` must return the function that maps
+`G[t,s]` to `G[s,t]`. For individual entries, subtype `ElementwiseSymmetry`.
+
+```@docs
 KadanoffBaym.ElementwiseSymmetry
 KadanoffBaym.mirror_indices
 ```

@@ -106,18 +106,35 @@ end
   end
 end
 
-@testset "Packed resize preserves time diagonals" begin
+@testset "Resize preserves unassigned blocks" begin
+  v = [1.0 2.0; 2.0 3.0]
+  for (data, U) in (([v], OnePoint), (fill(v, 1, 1), Symmetrical))
+    G = GreenFunction(data, U)
+    resize!(G, 4)
+    resize!(G, 6)
+    resize!(G, 2)
+    @test G.data[1] === v
+    @test !isassigned(G.data, 2)
+  end
+end
+
+@testset "Packed resize preserves existing time rows" begin
   for v in (1.0im, ComplexF64[im 0; 0 2im])
     G = KadanoffBaym.SkewHermitianArray(v)
     resize!(G, 2)
     G[2, 1] = 3v
     G[2, 2] = 2v
+    rows = copy(G.data)
     resize!(G, 4)
     @test size(G) == (4, 4)
+    @test length.(G.data) == 1:4
+    @test all(G.data[i] === rows[i] for i in eachindex(rows))
     @test G[1, 1] == v
     @test G[2, 1] == 3v
     @test G[1, 2] == -adjoint(3v)
     @test G[2, 2] == 2v
+    @test setindex!(G, im * v, 2, 4) === G
+    @test G[4, 2] == -adjoint(im * v)
     resize!(G, 1)
     resize!(G, 3)
     @test G[1, 1] == v
@@ -160,10 +177,10 @@ end
     G = KadanoffBaym.SkewHermitianArray(v)
     resize!(G, 3)
     data = G.data
-    diagonals = copy(data)
+    rows = copy(data)
     @test resize!(G, 3) === G
     @test G.data === data
-    @test all(G.data[i] === diagonals[i] for i in eachindex(diagonals))
+    @test all(G.data[i] === rows[i] for i in eachindex(rows))
     @test G[1, 1] === v
   end
 end
@@ -195,6 +212,12 @@ end
   @test G[1, Int32(1)] == data[:, :, 1, 1]
   @test G[1:2, 1] == data[:, :, 1:2, 1]
   @test G[:, :, 1, 1] == data[:, :, 1, 1]
+  @test G[CartesianIndex(2, 1)] == G[2, 1]
+  @test G[1, CartesianIndex(2, 1)] == data[:, 1, 2, 1]
+  @test G[CartesianIndex(1, 2), 2, 1] == data[1, 2, 2, 1]
+  G[CartesianIndex(2, 1)] = ones(Int, 3, 3)
+  @test G[2, 1] == ones(Int, 3, 3)
+  @test G[1, 2] == -adjoint(G[2, 1])
 
   data = reshape(collect(1:12), 2, 2, 3)
   G = GreenFunction(copy(data), OnePoint)
@@ -234,6 +257,8 @@ end
     @test axes(G) == axes(data)
     @test collect(G) == collect(data)
   end
+  # Equal lengths alone do not guarantee that exchanging the indices is valid.
+  @test_throws AssertionError GreenFunction(view(zeros(3, 3), I, 1:2), Symmetrical)
 end
 
 @testset "Matrix assignments preserve values and ownership" begin
@@ -272,6 +297,18 @@ end
   @test_throws BoundsError setindex!(G, ones(2, 2), 1, 4)
   rectangular = GreenFunction(zeros(2, 3, 2, 2), SkewHermitian)
   @test_throws DimensionMismatch setindex!(rectangular, ones(2, 3), 1, 2)
+  @test iszero(rectangular.data)
+end
+
+@testset "Block writes avoid a temporary matrix" begin
+  writeblock!(G, X) = (G[2, 1] = X)
+  X = randn(ComplexF64, 32, 32)
+  for U in (Symmetrical, SkewHermitian)
+    G = GreenFunction(zeros(ComplexF64, 32, 32, 2, 2), U)
+    writeblock!(G, X)
+    @test (@allocated writeblock!(G, X)) < sizeof(X)
+    @test G[1, 2] == KadanoffBaym.symmetry(U)(X)
+  end
 end
 
 @testset "Mirroring uses the stored block shape and precision" begin
@@ -385,10 +422,14 @@ end
   @test R[3, 3] == values[:, :, 3]
   R[1, 2, 2, 2] = 4
   @test R[2, 1, 2, 2] == 1
+  R[3, 1:3] .*= 2
+  @test R[3, 1:3] == 2values
+  @test iszero(R[1:2, 3])
 
   for U in (Symmetrical, SkewHermitian)
     G = GreenFunction(zeros(ComplexF64, 2, 2, 3, 3), U)
-    G[:, :, 3, 1:2] .= values[:, :, 1:2]
+    G[3, 1:2] .= values[:, :, 1:2]
+    @test G[:, :, 3, 1:2] == values[:, :, 1:2]
     @test G[1, 3] == KadanoffBaym.symmetry(U)(values[:, :, 1])
     @test G[2, 3] == KadanoffBaym.symmetry(U)(values[:, :, 2])
     before = copy(G.data)
@@ -408,6 +449,17 @@ end
   end
 end
 
+@testset "Scalar fills use the same time triangle as array broadcasts" begin
+  R = GreenFunction(zeros(3, 3), TestResponse)
+  R .= 2
+  @test R.data == tril(fill(2, 3, 3))
+  before = copy(R.data)
+  R .= fill(2, 3, 3)
+  @test R.data == before
+  @test fill!(R, 3) === R
+  @test R.data == tril(fill(3, 3, 3))
+end
+
 @testset "Broadcast scaling preserves one-time and two-time values" begin
   for dims in ((3,), (2, 3), (2, 2, 3))
     G = GreenFunction(reshape(collect(1.0:prod(dims)), dims), OnePoint)
@@ -420,6 +472,10 @@ end
   P = GreenFunction(ones(2, 3), OnePoint)
   P[2] .*= 2
   @test P.data == [1 2 1; 1 2 1]
+  P[1:2] .*= 3
+  @test P.data == [3 6 1; 3 6 1]
+  P .= view(P.data, :, 3:-1:1)
+  @test P.data == [1 6 3; 1 6 3]
 
   for U in (Symmetrical, SkewHermitian, TestResponse)
     G = GreenFunction(zeros(ComplexF64, 2, 2, 3, 3), U)
@@ -442,6 +498,23 @@ end
     @test G[1, 3] == 8before[:, :, 1, 3]
     @test G[2, 2] == 4before[:, :, 2, 2]
   end
+end
+
+@testset "Whole-field broadcasts visit each mirrored pair once" begin
+  G = GreenFunction(zeros(ComplexF64, 2, 2, 32, 32), SkewHermitian)
+  G[1, 2, 1, 1] = 2 + 3im
+  G[1, 2, 32, 32] = 4 - 5im
+  G[2, 1, 32, 1] = 6 + 7im
+  before = copy(G.data)
+  scale!(g) = (g .*= 2)
+  scale!(G) # Compile before measuring.
+  @test (@allocated scale!(G)) < sizeof(G.data)
+  @test G.data == 4before
+
+  # A reversed view reads pairs that earlier writes may already have changed.
+  before = copy(G.data)
+  G .= G .+ 2 .* view(G.data, :, :, 32:-1:1, 32:-1:1)
+  @test G.data == before + 2reverse(before, dims=(3, 4))
 end
 
 @testset "Invalid element mirrors fail before mutation" begin

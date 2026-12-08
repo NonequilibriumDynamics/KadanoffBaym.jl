@@ -51,14 +51,6 @@ function initial_step(f0, u0, atol, rtol)
   return min(d0, d1) < 1e-5 ? 1e-6 : 1e-2 * d0 / d1
 end
 
-# Returns a `Tuple` consisting of all but the last 2 components of `t`.
-@inline front2(v1, v2) = ()
-@inline front2(v, t...) = (v, front2(t...)...)
-
-# Returns a `Tuple` consisting of the last 2 components of `t`.
-@inline last2(v1, v2) = (v1, v2)
-@inline last2(v, t...) = last2(t...)
-
 @inline recursivecopy(x::Number) = copy(x)
 @inline recursivecopy(x::AbstractArray{<:Number}) = copy(x)
 @inline recursivecopy(x::AbstractArray) = map(recursivecopy, x)

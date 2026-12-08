@@ -11,22 +11,23 @@
 - Correct Hubbard Hartree signs and time-local interaction vertices in the examples. Solve T-matrix endpoint equations directly with an LU factorization.
 
 ### Bug fixes
-- Fix in-place broadcast scaling for multidimensional `OnePoint` fields and prevent mirrored writes from scaling the same value twice or erasing a causal response.
-- `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method
-  ambiguity error between the generic two-time `setindex!` and the `OnePoint`
-  one. Added a test that the package has no method ambiguities
+- Preserve unassigned matrix blocks when growing or shrinking a dense GreenFunction.
+- Fix in-place broadcast scaling for multidimensional `OnePoint` fields and prevent mirrored writes from scaling the same value twice or erasing a causal response. Scalar fills now use the same lower time triangle as whole-field array broadcasts.
+- `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method ambiguity error between the generic two-time `setindex!` and the `OnePoint` one. Added a test that the package has no method ambiguities
 
 ### Implementation and validation
+
 - Replace SpecialMatrices with a local Björck–Pereyra solve for the Volterra quadrature weights.
-- Support element and range writes on `Symmetrical` and `SkewHermitian` GreenFunctions. Custom types can opt in with `KadanoffBaym.ElementwiseSymmetry` and `KadanoffBaym.mirror_indices`.
+- Support element and range writes on `Symmetrical` and `SkewHermitian` GreenFunctions, including `G[t,1:t] .= blocks`. Custom types can opt in with `KadanoffBaym.ElementwiseSymmetry` and `KadanoffBaym.mirror_indices`.
 - Avoid thread-launch overhead in single-threaded runs and grow history storage geometrically to reduce repeated copying, without changing numerical stepping or quadrature.
 - Remove RecursiveArrayTools. Store fixed columns, the moving diagonal, and one-time fields separately, with accepted Newton differences and reusable numerical buffers. Preserve independent history for nested field values.
 - Separate the two-time equations and shared time loop from Adams integration. The `solver` keyword accepts methods that supply their own trial history and memory quadrature.
 - Add polynomial-exactness and convergence tests for Adams and Volterra integration, and quantum regressions for free evolution and the Hubbard examples.
 
 ### Compatibility notes
-- RHS assignment `out[a] = value` now copies into field-owned storage and preserves its axes and element type. Use `out[a] .= value` to write directly; reusable workspaces must be local to each thread. Corrected error control can change adaptive grids at the same tolerances. `callback` also runs on the initial row to initialize auxiliary quantities.
-- Packed matrix-valued GreenFunctions now expose the two time axes as their array dimensions. Whole-container transpose/adjoint use Base views; arithmetic returns ordinary arrays when the original symmetry is not preserved. In particular, `imag` of a skew-Hermitian GreenFunction is symmetric, and non-real scalar scaling returns an ordinary array. Code relying on exact result types or `.data` after these operations may need adjustment.
+
+- RHS assignment `out[a] = value` now copies into field-owned storage and preserves its axes and element type. Use `out[a] .= value` to write directly; reusable workspaces must be local to each thread.
+- Corrected error control can change adaptive grids at the same tolerances.
 
 ## v1.5.1 (2026-11-12)
 
