@@ -1,13 +1,13 @@
 # [Open Bose Dimer](@id OpenBose)
 
-A nice example to illustrate how one can use `KadanoffBaym.jl` to study *open systems* is the Bose dimer depicted below.
-
-!!! hint
-    A [Jupyter notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/bosonic-dimer.ipynb) for this example is available in our [examples folder](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/tree/master/examples).
+Two bosonic modes exchange particles with coupling ``J``. Each mode
+also exchanges particles with its own thermal reservoir.
 
 ![Set-up of the open Bose dimer](../assets/OpenBoseDimer.png)
 
-It consists of two bosonics modes ``\omega_{1,2}`` (you can imagine two single-mode cavities at different frequencies), which are coupled with strength ``J``. Additionally, each mode is coupled to its own reservoir at inverse temperature ``\beta_{1,2}``, respectively. Such a system is described by the master equation
+Mode ``i`` has frequency ``\omega_i`` and its reservoir has inverse
+temperature ``\beta_i``. The master equation is
+
 ```math
 \begin{align*}
 	\partial_{t} \hat{\rho}=-i\left[\hat{H} \hat{\rho}-\hat{\rho} \hat{H}^{
@@ -15,34 +15,48 @@ It consists of two bosonics modes ``\omega_{1,2}`` (you can imagine two single-m
 	+ \lambda\sum_{i=1}^L \left[(N_i + 1)\hat{a}^{\phantom{\dagger}}_i \hat{\rho}  \hat{a}^{\dagger}_i + N_i \hat{a}^{\dagger}_i\hat{\rho}   \hat{a}^{\phantom{\dagger}}_i \right]
 \end{align*}
 ```
-for ``[\hat{a}^{\phantom{\dagger}}_i, \hat{a}^{\dagger}_i]=1``, ``i=1, ..., L`` and ``L=2``. The ``N_i=1/(e^{\beta_i \omega_i}-1)`` denote the thermal occupations of the reservoirs. The in this case *non-Hermitian* Hamiltonian is given by
+
+Here ``L=2``, ``[\hat a_i,\hat a_i^\dagger]=1`` and the reservoir occupations
+are ``N_i=1/(e^{\beta_i\omega_i}-1)``. The local part of the non-Hermitian
+Hamiltonian is
+
 ```math
 \begin{align*}
     \hat{H}=\sum_{i=1}^L (\omega_{i}-i \lambda (N_i + 1/2)) \hat{a}^{\dagger}_i \hat{a}^{\phantom{\dagger}}_i.
 \end{align*}
 ```
-The bosonic *lesser* and *greater* Green functions are 
+
+The lesser and greater Green functions are
+
 ```math
 \begin{align*}
 	\left[\boldsymbol{G}^<(t, t')\right]_{ij} &= G^<_{ij}(t, t') = -i\left\langle{\hat{a}_j^{{\dagger}}(t')\hat{a}_i^{\phantom{\dagger}}(t)}\right\rangle, \\
 	\left[\boldsymbol{G}^>(t, t')\right]_{ij} &= G^>_{ij}(t, t') = -i\left\langle{\hat{a}_i^{\phantom{\dagger}}(t)\hat{a}_j^{{\dagger}}(t')}\right\rangle.
 \end{align*}
 ```
-For convenience, we also introduce the (anti-) time-ordered Green functions
+
+Their time-ordered and anti-time-ordered combinations are
+
 ```math
 \begin{align*}
 	G^{T}_{ij}(t, t') &= \Theta(t - t') G^>_{ij}(t, t') +  \Theta(t' - t) G^<_{ij}(t, t'), \\
 	G^{\tilde{T}}_{ij}(t, t') &= \Theta(t - t') G^<_{ij}(t, t') +  \Theta(t' - t) G^>_{ij}(t, t').
 \end{align*}
 ```
-With the help of these, we can express the "vertical" equations of motion compactly:
+
+At fixed second time, the equations of motion are
+
 ```math
 \begin{align*}
 	\partial_t \boldsymbol{G}^<(t, t') &= -i \boldsymbol{H} \boldsymbol{G}^<(t, t') + \lambda \operatorname{diag} (N_1, ..., N_L) \boldsymbol{G}^{\tilde{T}}(t, t') , \\
 	\partial_t \boldsymbol{G}^>(t, t') &= -i \boldsymbol{H}^\dagger \boldsymbol{G}^>(t, t') - \lambda \operatorname{diag} (N_1 + 1, ..., N_L + 1) \boldsymbol{G}^{{T}}(t, t') ,
 \end{align*}
 ```
-where ``\boldsymbol{H} = \operatorname{diag}(\omega_{1}- i\lambda (N_1 + 1/2), ..., \omega_{L}- i\lambda(N_L + 1/2))``. As in our [previous example](@ref TightBinding), we also need the equations in the "diaognal" time direction, which in the present case become
+
+where ``\boldsymbol H`` has diagonal entries ``\omega_i-i\lambda(N_i+1/2)``
+and off-diagonal coupling ``J``. As in the [tight-binding model](@ref TightBinding),
+we also need the diagonal equations
+
 ```math
 \begin{align*}
 	\partial_T {G}_{{ij}}^<(T, 0)_W &= 
@@ -53,9 +67,13 @@ where ``\boldsymbol{H} = \operatorname{diag}(\omega_{1}- i\lambda (N_1 + 1/2), .
 	&- \frac{i\lambda}{2} (N_i + N_j + 2) ({G}_{{ij}}^<(T, 0)_W + {G}_{{ij}}^>(T, 0)_W),
 \end{align*}
 ```
-where the subscript ``W`` again indicates *Wigner coordinates*. 
 
-Translating all of this into code is now straightforward! We start by defining the Green functions and their initial conditions:
+where ``W`` denotes Wigner coordinates.
+
+## Initial conditions
+
+Start with two bosons in the second mode and none in the first.
+
 ```julia
 using KadanoffBaym, LinearAlgebra
 
@@ -70,7 +88,9 @@ GG = GreenFunction(zeros(ComplexF64, L, L, 1, 1), SkewHermitian)
 GL[1, 1] = -im * diagm([0.0, 2])
 GG[1, 1] = -im * I(2) + GL[1,1]
 ```
-Then we assign all of the parameters we need:
+
+Set the mode frequencies, coupling and reservoir occupations.
+
 ```julia
 # Non-Hermitian Hamiltonian
 ω₁ = 2.5
@@ -84,7 +104,11 @@ N₂ = 0.1
 
 H = [ω₁ - 0.5im * λ * ((N₁ + 1) + N₁) J; J ω₂ - 0.5im * λ * ((N₂ + 1) + N₂)]
 ```
-As the last step, we write down the equations of motion:
+
+## Time evolution
+
+For ``t>t'``, ``G^T=G^>`` and ``G^{\tilde T}=G^<``. Use these forms in `fv!`.
+
 ```julia
 # Right-hand side for the "vertical" evolution
 function fv!(out, _, _, _, t, t′)
@@ -92,7 +116,9 @@ function fv!(out, _, _, _, t, t′)
     out[2] = -1.0im * (adjoint(H) * GG[t, t′] - 1.0im * λ * [[(N₁ + 1), 0] [0, (N₂ + 1)]] * GG[t, t′])
 end
 ```
-Observe how we have converted the (anti-) time-ordered Green functions ``G^{T}, G^{\tilde{T}}`` into lesser and greater functions by explicitly using the fact that we are operating on the ``t>t'`` triangle of the two-time grid ``(t, t')``. By combining `fv!` with its adjoint [as before](@ref TightBinding), we also obtain the "diagonal" equations as
+
+At equal times, `fd!` evaluates the diagonal equations directly.
+
 ```julia
 # Right-hand side for the "diagonal" evolution
 function fd!(out, _, _, _, t, t′)
@@ -104,13 +130,15 @@ function fd!(out, _, _, _, t, t′)
              )
 end
 ```
-Calling the solver is again a one-liner:
+
 ```julia
 sol = kbsolve!(fv!, fd!, [GL, GG], (0.0, 32.0); atol=1e-6, rtol=1e-4)
 ```
 
-!!! tip
-    By importing Julia's `FFTW` and `Interpolations` packages, we can also obtain the Wigner-transformed Green functions.
+## Wigner transform
+
+Interpolate the adaptive solution onto a uniform time grid before calling
+[`wigner_transform`](@ref).
 
 ```julia
 using FFTW, Interpolations
@@ -123,4 +151,4 @@ end
 ρ_11_FFT, (ωs, ts) = wigner_transform_itp((GG.data - GL.data)[1, 1, :, :], sol.t; fourier=true)
 ```
 
-If you want to see plots of all the results, you can find those in our corresponding [Jupyter notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/bosonic-dimer.ipynb).
+See the [notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/bosonic-dimer.ipynb) for plots.

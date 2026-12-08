@@ -6,9 +6,8 @@ abstract type AbstractSymmetry end
 """
     KadanoffBaym.ElementwiseSymmetry <: KadanoffBaym.AbstractSymmetry
 
-Define how to transform the value (`symmetry`) and where to write it
-([`KadanoffBaym.mirror_indices`](@ref)). The same transformation must work
-on a whole block and on one entry.
+Define `symmetry` for both blocks and entries, and
+[`KadanoffBaym.mirror_indices`](@ref) for the matching indices.
 
 ```julia
 struct Response <: KadanoffBaym.ElementwiseSymmetry end
@@ -16,8 +15,8 @@ KadanoffBaym.symmetry(::Type{Response}) = zero
 KadanoffBaym.mirror_indices(::Type{Response}, I::Tuple) = I
 ```
 
-This causal response sets the opposite time order to zero. Write only at
-`t ≥ s` to avoid erasing the response at `(s,t)`.
+`Response` zeros the opposite time order. Write only at `t ≥ s` to avoid
+erasing the response at `(s,t)`.
 """
 abstract type ElementwiseSymmetry <: AbstractSymmetry end
 
@@ -40,9 +39,9 @@ symmetry(::Type{SkewHermitian}) = (-) ∘ adjoint
 """
     KadanoffBaym.mirror_indices(::Type{S}, I::Tuple)
 
-For `G[i,j,t,s]`, return `(j,i)` to swap the matrix indices or `(i,j)` to
-keep them. The times swap automatically. For a scalar, return `()`.
-Preserve the tuple type and ensure that applying the rule twice recovers `I`.
+Time indices swap automatically. For `G[i,j,t,s]`, return `(j,i)` to
+transpose or `(i,j)` to keep the indices. Return `()` for scalars.
+The rule must preserve the tuple type and undo itself when applied twice.
 """
 function mirror_indices end
 mirror_indices(::Type{<:_Transposing}, I::Union{Tuple{},Tuple{Int},Tuple{Int,Int}}) = reverse(I)
@@ -51,8 +50,8 @@ mirror_indices(::Type{<:_Transposing}, I::Union{Tuple{},Tuple{Int},Tuple{Int,Int
     GreenFunction(data, symmetry)
 
 Wrap `data` without copying. The last two axes index the same time grid.
-Writing `G[t,s]` also updates `G[s,t]` according to the symmetry.
-For a single time axis, use [`OnePoint`](@ref).
+Writing `G[t,s]` updates `G[s,t]` by symmetry. Use [`OnePoint`](@ref)
+for a single time axis.
 
 ```julia
 using KadanoffBaym
@@ -65,12 +64,11 @@ G[1, 2, 3, 1] = 5 + im     # Change one entry
 @assert G[2, 1, 1, 3] == -5 + im
 ```
 
-Here `G[t,s]` reads a copy of `data[:,:,t,s]`. Write through `G` to keep
-both time orders in sync. Use `G[t,1:t] .*= 2` to scale a row up to time
-`t`, or `G .*= 2` to scale the whole field. `G .* 2` returns a new array.
+Here `G[t,s]` reads a copy of `data[:,:,t,s]`. Use `G[t,1:t] .*= 2` to scale
+a row through time `t` or `G .*= 2` for the whole field. `G .* 2` returns a new array.
 
-At equal times, `G[t,t] = A` stores `A` as given, so it must already satisfy
-the symmetry. Writing a single entry still updates its partner.
+`G[t,t] = A` stores `A` as given, so it must already satisfy the symmetry.
+Single entries still update their partners at equal times.
 """
 mutable struct GreenFunction{T,N,A,U<:AbstractSymmetry} <: AbstractGreenFunction{T,N}
   data::A
@@ -202,11 +200,10 @@ function Base.resize!(G::GreenFunction, t::Int)
 end
 
 """
-    SkewHermitianArray
+    SkewHermitianArray(value)
 
-Store one triangle of a resizable skew-Hermitian time matrix. Its elements are
-scalar or matrix values: `size(G) == (nt, nt)`, while `size(G[i,j])` describes
-the internal value shape. Diagonal values must be skew-Hermitian.
+Store the lower triangle of a resizable `nt × nt` time matrix.
+`G[i,j]` is a scalar or matrix. Diagonal values must be skew-Hermitian.
 """
 struct SkewHermitianArray{T} <: AbstractGreenFunction{T,2}
   data::Vector{Vector{T}}  # Row i stores columns 1:i.

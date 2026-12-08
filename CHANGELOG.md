@@ -2,119 +2,73 @@
 
 ## v1.6.0
 
-### Numerical correctness
-- Correct Adams startup, predictor/corrector pairing, and embedded error estimates. Control all coupled one-time and two-time fields together; preserve accepted history across rejected steps and restarts, respect step limits, and handle mixed time precision.
-- Reconstruct new-column Adams history from the physical lower triangle, eliminating above-diagonal RHS evaluations. Stabilize Volterra weights on uneven grids and rebuild weights for supplied histories.
-- Add optional `quadrature=:split` with higher-order branch interpolation, bounded weight amplification, and cached local boundary corrections. Preserve the default `:smooth` rule and the Adams order limit; the split rule can be faster for diagonal cusps but more expensive for smooth kernels.
-- Correct GreenFunction time-exchange symmetry, copying, indexing, and packed-storage growth. Preserve full Langreth convolution components, including noncommuting matrix blocks, without imposing an invalid skew-Hermitian projection.
-- Correct odd-grid Wigner lag sampling, Float32 output, and Fourier spacing. Document the unchanged Fourier convention and the information omitted by the discrete Wigner representation.
-- Correct Hubbard Hartree signs and time-local interaction vertices in the examples. Solve T-matrix endpoint equations directly with an LU factorization.
+### Solver
 
-### Bug fixes
-- Preserve unassigned matrix blocks when growing or shrinking a dense GreenFunction.
-- Fix in-place broadcast scaling for multidimensional `OnePoint` fields and prevent mirrored writes from scaling the same value twice or erasing a causal response. Scalar fills now use the same lower time triangle as whole-field array broadcasts.
-- `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method ambiguity error between the generic two-time `setindex!` and the `OnePoint` one. Added a test that the package has no method ambiguities
+- Fixed Adams startup, prediction, correction and error estimates. Coupled fields now share error control, so the same tolerances can produce a different time grid.
+- Preserved accepted history across rejected steps and restarts. Fixed step limits and mixed-precision time grids.
+- New columns use only derivatives from the lower time triangle.
+- Added `quadrature=:split` for continuous kernels with a derivative cusp. `:smooth` remains the default.
+- Added the `solver` keyword for custom integration methods.
+- Stabilized Volterra weights on uneven grids. A Björck–Pereyra solve replaces SpecialMatrices.
+- Reduced history copying and single-thread overhead. Removed RecursiveArrayTools.
 
-### Implementation and validation
+### Green functions and examples
 
-- Replace SpecialMatrices with a local Björck–Pereyra solve for the Volterra quadrature weights.
-- Support element and range writes on `Symmetrical` and `SkewHermitian` GreenFunctions, including `G[t,1:t] .= blocks`. Custom types can opt in with `KadanoffBaym.ElementwiseSymmetry` and `KadanoffBaym.mirror_indices`.
-- Avoid thread-launch overhead in single-threaded runs and grow history storage geometrically to reduce repeated copying, without changing numerical stepping or quadrature.
-- Remove RecursiveArrayTools. Store fixed columns, the moving diagonal, and one-time fields separately, with accepted Newton differences and reusable numerical buffers. Preserve independent history for nested field values.
-- Separate the two-time equations and shared time loop from Adams integration. The `solver` keyword accepts methods that supply their own trial history and memory quadrature.
-- Add polynomial-exactness and convergence tests for Adams and Volterra integration, and quantum regressions for free evolution and the Hubbard examples.
+- Added element and range writes for `Symmetrical` and `SkewHermitian`. Custom symmetries can opt in with `KadanoffBaym.ElementwiseSymmetry` and `mirror_indices`.
+- Fixed `g[i,t] = v` and broadcasting for `OnePoint`. In-place broadcasts now update each mirrored pair once.
+- Fixed copying and resizing for packed storage and unassigned matrix blocks.
+- Fixed Langreth convolutions for noncommuting matrices. Corrected Wigner sampling on odd grids, frequency spacing and `Float32` output.
+- Corrected Hartree signs and time-dependent interactions in the Hubbard examples. The T-matrix example now solves endpoint equations by LU factorization.
 
-### Compatibility notes
+### Callback compatibility
 
-- RHS assignment `out[a] = value` now copies into field-owned storage and preserves its axes and element type. Use `out[a] .= value` to write directly; reusable workspaces must be local to each thread.
-- Corrected error control can change adaptive grids at the same tolerances.
+`out[a] = value` copies into the field's storage, preserving its axes and element type. Use `out[a] .= value` to write in place. Keep reusable buffers local to each thread.
 
 ## v1.5.1 (2026-11-12)
 
-### Bug fixes
-- Fixed the corrector in the first Adams step, which added the increment twice
-  (`u1 = u0 + h (f0 + f1)` instead of the trapezoidal `u1 = u0 + h/2 (f0 + f1)`).
-  Solutions now differ slightly from v1.5.0, because the error in the first step
-  propagated to later times (#35)
+- Fixed the doubled increment in the first Adams corrector. The first step now uses the trapezoidal rule, which can change later results (#35).
 
 ## v1.5.0 (2026-06-18)
 
-> Released as a minor version (not a patch) because the minimum Julia was raised
-> from 1.10 to 1.12, which narrows the supported Julia range. Julia's AutoMerge
-> forbids narrowing the supported Julia versions in a patch release, so the
-> never-registered `v1.4.1` tag is superseded by this `v1.5.0` release.
-
-### Bug fixes
-- Fixed crash with matrix-valued GreenFunctions (e.g. `GreenFunction(zeros(ComplexF64, 2, 2, 1, 1), SkewHermitian)`) on RecursiveArrayTools v3: `VectorOfArray[i, :]` now returns collapsed arrays, so `extend!` accesses `.u` directly to preserve element types
-
-### Tests
-- Added fermionic dimer test (2-site tight-binding with exact matrix exponential solution)
-- Added Ornstein-Uhlenbeck (Brownian motion) test with closed-form analytical solution
-- Added geometric Brownian motion test with coupled nonlinear dynamics
-- Added Bose-Einstein condensate test with mixed OnePoint/SkewHermitian evolution
-- Test count increased from 27 to 32
-
-### Other
-- Minimum Julia raised to 1.12
-- Added list of 21 papers citing the SciPost publication to README and docs
-- Added stable docs, version, and license badges to README
+- Raised the minimum Julia version from 1.10 to 1.12. This required a minor release and superseded the unregistered v1.4.1 tag.
+- Fixed a crash with matrix-valued Green functions on RecursiveArrayTools v3.
+- Expanded the test suite from 27 to 32 tests, covering the fermionic dimer, Ornstein–Uhlenbeck process, geometric Brownian motion and Bose–Einstein condensate.
+- Added citation lists and documentation, version and license badges.
 
 ## v1.4.0 (2026-03-29)
 
-### Infrastructure
-- Updated GitHub Actions to v4 (`checkout`, `cache`, `codecov`, `setup-julia`)
-- Julia test matrix now covers 1.10 (LTS) and latest stable across Ubuntu, macOS, Windows
-- CI schedule changed from daily to weekly
-- Minimum Julia raised to 1.10
-- Upgraded Documenter.jl from 0.27 to 1.x
-- Fixed documentation workflow (was pinned to Julia 1.7)
-
-### Compatibility
-- **RecursiveArrayTools v3 support**: widened compat to `"2.38, 3"` with targeted fixes for API changes
-- Widened AbstractFFTs compat to `"1"`, SpecialMatrices to `"3"`
-
-### Code quality
-- Replaced floating-point `gamma_star` constants (indices 10-16) with exact rationals
-- Added type parameter to `TimeOrderedGreenFunction{T}` for type stability
-- Fixed type-generic `skew_hermitify!` (`0.0` -> `zero(eltype(x))`)
-- Removed commented-out code, fixed typos
+- Raised the minimum Julia version to 1.10. Added support for RecursiveArrayTools v3 alongside v2.38, AbstractFFTs v1 and SpecialMatrices v3.
+- Updated GitHub Actions to v4 and Documenter.jl to v1, fixed the docs workflow and switched to weekly CI on Julia 1.10 and stable across Linux, macOS and Windows.
+- Used exact rational `gamma_star` coefficients, parameterized `TimeOrderedGreenFunction` and made `skew_hermitify!` type-generic.
 
 ## v1.3.2 (2024-03-17)
 
-- Fixed typos in documentation
+- Fixed documentation typos.
 
 ## v1.3.1 (2024-03-10)
 
-- Fixed symmetry enforcement: `gf[:,:,t1,t2] = a` now correctly applies the SkewHermitian adjoint operation on the full matrix, not element-wise
+- Fixed `SkewHermitian` assignment by taking the adjoint of the full matrix.
 
 ## v1.3.0 (2023-12-13)
 
-- Integral-free calculation of the Volterra weights via Vandermonde matrices
-- New BEC example for one-point functions
-- Performance regression fix from v1.2.x
-- Removed dependency on `OrdinaryDiffEq.jl`
+- Computed Volterra weights using Vandermonde matrices and fixed a v1.2.x performance regression.
+- Added a one-time Bose–Einstein condensate example and removed OrdinaryDiffEq.jl.
 
 ## v1.2.1 (2023-10-22)
 
-- Bug fixes and stability improvements
+- Fixed bugs and improved stability.
 
 ## v1.2.0 (2023-10-15)
 
-- Added support for stepping 1-time functions alongside 2-time functions
-- Added Langreth's rules (`TimeOrderedGreenFunction`, `conv`, `greater`, `lesser`, `retarded`, `advanced`)
-- Removed some internal dependencies
+- Added coupled one-time and two-time evolution and Langreth convolutions.
+- Removed internal dependencies.
 
 ## v1.0.1 (2022-06-08)
 
-- Improved documentation
-- Removed dependency on `EllipsisNotation.jl`
-- Test compliance fixes
+- Improved documentation and test compliance. Removed EllipsisNotation.jl.
 
 ## v1.0.0 (2022-06-02)
 
-- Initial release accompanying the [paper](https://doi.org/10.21468/SciPostPhysCore.5.2.030)
-- Adaptive variable-order Adams-Bashforth-Moulton solver for Kadanoff-Baym equations
-- `GreenFunction` type with symmetry-aware indexing (`Symmetrical`, `SkewHermitian`)
-- `kbsolve!` integrator
-- `wigner_transform` for time-frequency analysis
-- Examples: tight-binding, Fermi-Hubbard (2nd Born, T-matrix), bosonic dimer, BEC, stochastic processes
+- Released the adaptive Adams–Bashforth–Moulton solver described in the [paper](https://doi.org/10.21468/SciPostPhysCore.5.2.030).
+- Added `GreenFunction` with `Symmetrical` and `SkewHermitian` indexing, `kbsolve!` and `wigner_transform`.
+- Included tight-binding, Fermi–Hubbard, bosonic dimer, condensate and stochastic examples.

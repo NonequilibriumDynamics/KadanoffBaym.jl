@@ -1,88 +1,52 @@
 """
     kbsolve!(fv!, fd!, u0, (t0, tmax); kwargs...)
 
-Evolve two-time functions on ``t_1 \\ge t_2``, with the upper triangle determined
-by their symmetry. The equations are
+Evolve the two-time Green functions in `u0` up to `tmax`. To restart,
+pass a strictly increasing vector of times as `t0` and supply the matching
+field history. The solver updates `u0` and optional one-time fields `v0`
+in place and returns `(t=times, w=weights)` for accepted times.
 
-```math
-\\partial_{t_1} G(t_1,t_2)=F_v[G](t_1,t_2), \\qquad
-\\frac{dG(t,t)}{dt}=F_d[G](t).
-```
+# Equations
 
-The right-hand sides may contain Volterra integrals over ``[t_0,t_1]`` and
-``[t_0,t_2]``. Optional one-time functions obey ``dv/dt=F_1[G,v]`` and are
-advanced together with the two-time functions.
+Write the derivative of field `a` to `out[a]`. The indices `i` and `j` refer
+to `ts`. The default solver uses `i == length(ts)` and `j ≤ i`. Symmetry
+determines the upper triangle.
 
-# Arguments
-  - `fv!(out, ts, w1, w2, t1, t2)`: Write ``\\partial_{t_1}G_a`` into `out[a]`.
-    `t1` and `t2` are indices in `ts`. The default solver uses `t1 == length(ts)`.
-    Integrate a sampled kernel with
-    `sum(w1[k] * K1(k) for k in eachindex(w1))`, or with `w2` for the second
-    integration limit. Evaluations use only `t1 >= t2`, including the diagonal
-    limit of the vertical equation.
-  - `fd!(out, ts, w1, w2, t1, t2)`: Write ``dG_a(t,t)/dt`` into `out[a]`;
-    here `t1 == t2`. This is the sum of the two partial derivatives along the
-    diagonal, which need not equal the vertical derivative.
-  - `u0::Vector{<:GreenFunction}`: Two-time functions containing the initial data.
-  - `(t0, tmax)`: Initial and final times. `t0` may be a strictly increasing
-    vector of previously computed times, with the corresponding history in `u0`.
+- `fv!(out, ts, w1, w2, i, j)` computes ``\\partial_1 G_a(t_i,t_j)``,
+  including its limit at `j == i`.
+- `fd!(out, ts, w1, w2, i, j)` runs at `i == j` and computes
+  ``dG_a(t,t)/dt = (\\partial_1 + \\partial_2)G_a(t,t)``.
+- For one-time fields, pass `v0` and `f1!(out, ts, w1, i)` to compute
+  ``dv_a(t_i)/dt``.
 
-Assigning `out[a] = value` copies the value into field `a`'s storage, preserving
-its axes and element type. Use `out[a] .= value` to write directly into an
-array-valued field. Vertical RHS evaluations run in parallel; reusable workspaces
-must be local to each thread.
+`out[a] = value` copies into field storage and preserves its axes and element
+type. Use `out[a] .= value` for in-place array updates. Calls to `fv!` can
+run concurrently, so keep workspaces local to each thread.
 
-# Keyword arguments
-  - `solver`: Integration method, defaulting to `KadanoffBaym.vcabm!`.
-    It initializes `(problem, u, times; dtini, kwargs...)` and returns
-    `(; step!, advance!, dt, w)`. See
-    [`KadanoffBaym.KBProblem`](@ref) for the equation interface.
-  - `f1!(out, ts, w1, t1)`: Right-hand side of ``dv/dt`` for the one-time
-    functions, using `w1` for memory integrals and the same output-assignment
-    convention as `fv!`.
-  - `v0::Vector{<:GreenFunction}`: One-time functions containing the initial data.
-  - `callback(ts, w1, w2, t1, t2)`: Update auxiliary quantities, such as
-    self-energies, on the initial row and each trial time row.
-  - `stop(ts)`: Stop integration when this function returns `true`.
-    `ts` contains only accepted times.
-  - `dtini::Real`: Initial step; zero lets the method select it automatically.
-  - `dtmax::Real`: Maximum step size.
-  - `qmax::Real`, `qmin::Real`: Maximum and minimum factors for step-size changes.
-  - `γ::Real`: Safety factor for step-size selection.
+`w1` and `w2` integrate up to `ts[i]` and `ts[j]`, respectively. For example,
+use `sum(w1[k] * K(k) for k in eachindex(w1))`. Accept `AbstractVector`
+weights and copy them if needed after the call.
 
-The remaining keywords configure the default Adams method. With another
-`solver`, they are forwarded to that method.
+# Options
 
-  - `atol::Real`, `rtol::Real`: Absolute and relative tolerances for the local
-    Adams error estimate. Components are scaled by
-    `atol + rtol * max(abs(u_prev), abs(u_next))`; the error norm is the maximum
-    over fields and time coordinates, with component RMS within each value.
-  - `kmax::Integer`: Maximum Adams order.
-  - `kmax_vie::Integer`: Maximum polynomial degree for memory quadrature.
-  - `quadrature::Symbol`: `:smooth` uses polynomial interpolation of the memory
-    kernels. For a continuous kernel with a derivative cusp at `t2`, `:split`
-    interpolates on each side with degree at most `kmax_vie`.
-    It removes clustered stencil nodes if the
-    absolute weight sum exceeds 256 times the interval length, and leaves the
-    Adams order limit unchanged. This option can improve cusp-containing kernels
-    but can cost more than `:smooth` on smooth memory problems.
-    Callbacks must accept weights as `AbstractVector`; copy them if retaining
-    them beyond the evaluation. `sol.w` contains the cumulative unsplit weights.
+- `callback(ts, w1, w2, i, j)` updates auxiliary fields such as self-energies
+  before derivative evaluation on the initial row and every trial row.
+- `stop(ts)` ends the solve when it returns `true`. It sees only accepted times.
+- `dtini=0` selects the initial step automatically. `dtmax=Inf` sets no upper limit.
+- `qmin=1//5` and `qmax=5` bound the step-size factor. `γ=9//10` is its safety factor.
+- `solver=KadanoffBaym.vcabm!` selects the integration method. See
+  [`KadanoffBaym.KBProblem`](@ref) for the interface.
 
-# Notes
-`kbsolve!` mutates `u0` and `v0` and returns `(t=times, w=weights)`.
-The default method uses an Adams predictor followed by one Adams–Moulton
-correction. Memory kernels must be smooth across each quadrature stencil;
-`:split` permits a derivative cusp, but not a jump in the kernel value.
+# Adams options
 
-The tolerances do not bound accumulated solution or memory-quadrature error.
-Check convergence by reducing `dtmax` and refining any supplied initial history.
-Increasing the Adams order does not increase the accuracy of already stored
-memory integrals.
+- `atol=1e-8` and `rtol=1e-6` control the local Adams error estimate. They do
+  not bound accumulated error or memory quadrature error.
+- `kmax=12` limits the Adams order. `kmax_vie=max(1, kmax ÷ 2)` limits the
+  polynomial degree for memory quadrature.
+- `quadrature=:smooth` assumes smooth kernels. Use `:split` for a continuous
+  kernel with a derivative cusp at `ts[j]`. `sol.w` stores the unsplit weights.
 
-The Adams formulas follow E. Hairer, S. Nørsett and G. Wanner,
-*Solving Ordinary Differential Equations I: Nonstiff Problems*, Chapters II–III,
-[doi:10.1007/978-3-540-78862-1](https://doi.org/10.1007/978-3-540-78862-1).
+A custom `solver` receives its own method-specific keywords.
 """
 function kbsolve!(fv!, fd!, u0::Vector{<:AbstractGreenFunction},
                   (t0, tmax)::Tuple{Union{Real, Vector{<:Real}}, Real};
@@ -109,16 +73,15 @@ end
 """
     problem(du, u, times, weights, i)
 
-Evaluate the equations on time row `i`. `u` and `du` contain the fixed columns
-`g[a][j]`, moving diagonal `d[a][1]`, and one-time fields `v[a][1]`.
-`g` contains columns `1:i-1`, or `1:i` when also evaluating the vertical
-derivative at the diagonal. `d` supplies the stored value at `(i,i)` in both cases.
-`weights(i,j)` supplies the two memory-weight vectors for that time pair.
+Store the candidate row `i`, run the auxiliary callback, then write the
+derivatives to `du`. Both `u` and `du` group fields by index `a`.
 
-The candidate row is stored in `problem.g` and `problem.v`, and its auxiliary
-quantities are updated before evaluating derivatives. The integration method
-supplies the sampled history, including any other trial rows, and quadrature.
-This operation neither chooses time nodes nor accepts a step.
+- `g[a][j]` holds field `a` at column `j` for `j in 1:i-1`. Include column `i`
+  to evaluate the vertical derivative at equal times.
+- `d[a][1]` holds the moving diagonal and supplies the value at `(i,i)`.
+- `v[a][1]` holds a one-time field.
+
+The method supplies the trial history. `weights(i,j)` returns both weight vectors.
 """
 struct KBProblem{G,V,Fv,Fd,F1,C}
   g::G
@@ -164,19 +127,16 @@ end
 """
     timeloop!(step!, advance!, problem, times, tmax, dt; kwargs...)
 
-March the accepted grid, reserving field storage and retrying rejected endpoints.
-`step!()` sees one provisional endpoint in `times` and returns
-`(accepted, error, power)`. The method supplies the normalized controller error
-and its power, including conservative adjustments when changing order. This loop
-applies the safety factor `γ` and growth limits `qmin`, `qmax`. When the limits
-coincide, the step-size factor is fixed and the method may return `nothing` for
-its error and power. Setting both limits to one fixes the step size of an accepted
-step, subject to `dtmax` and the final time.
-The method commits or rolls back its own numerical state, including quadrature;
-this loop removes rejected times. On acceptance the endpoint row must be stored
-in `problem`.
-`advance!()` prepares the new columns only when continuing from an accepted step.
-Intermediate stages belong to the method and must not remain in `times`.
+Manage storage, trial times, retries and step sizes. `step!()` sees one trial
+endpoint in `times` and returns `(accepted, error, power)`. The loop scales
+the step by `γ / error^(1/power)` within `qmin` and `qmax`. The method must
+commit or roll back its history and quadrature, remove intermediate stages
+and leave the accepted row in `problem`.
+
+The loop removes rejected endpoints. After acceptance, it calls `advance!()`
+to prepare the next column only if integration continues. For fixed steps,
+set `qmin=qmax=1` and return `nothing` for `error` and `power`. `dtmax` and
+the final time still limit the step.
 """
 function timeloop!(step!, advance!, problem, times, tmax, dt;
                    dtmax=Inf, qmax=5, qmin=1 // 5, γ=9 // 10, stop=(x...)->false)

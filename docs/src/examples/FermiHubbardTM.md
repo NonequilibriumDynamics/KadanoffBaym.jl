@@ -1,28 +1,33 @@
 # [Fermi-Hubbard Model II](@id FHM_II)
 
-!!! note
-    This example is the continuation of [Fermi-Hubbard Model I](@ref FHM_I). It is recommended that you familiarize yourself with the latter first.
+The ``T``-matrix approximation sums repeated scattering between two particles.
+First, rewrite the second Born self-energies from [part I](@ref FHM_I) as
 
-In part II of our example about the Fermi-Hubbard model, we will solve the so-called ``T``-matrix approximation, which is a "non-perturbative" self-energy resummation. As we saw in [part I](@ref FHM_I), in the standard perturbative second Born approximation, the self-energies are given by
 ```math
 \begin{align*}
     \Sigma^\lessgtr_{ij, \uparrow}  (t, t') = \mathrm{i}U(t)U(t') \Phi^\lessgtr_{ij}(t, t') G^\gtrless_{ji, \downarrow}(t', t),\\
     \Sigma^\lessgtr_{ij, \downarrow}(t, t') = \mathrm{i}U(t)U(t') \Phi^\lessgtr_{ij}(t, t')G^\gtrless_{ji, \uparrow}(t', t),
 \end{align*}
 ```
-where
+
+where the pair bubble ``\Phi`` is
+
 ```math
 \begin{align*}
     \left[\boldsymbol{\Phi}^\lessgtr(t, t')\right]_{ij} = \Phi^\lessgtr_{ij}(t, t') = -i G^\lessgtr_{ij, \uparrow}(t, t') G^\lessgtr_{ij, \downarrow}(t, t').
     \end{align*}
 ```
-If we now define the so-called ``T``-matrix
+
+Replacing ``\Phi`` with the ``T``-matrix
+
 ```math
 \begin{align*}
     \boldsymbol{T}(t, t') =  \boldsymbol{\Phi}(t, t') - \int_{\mathcal{C}}\mathrm{d}s\; \boldsymbol{\Phi}(t, s) U(s) \boldsymbol{T}(s, t'),
 \end{align*}
 ```
-the new self-energies in ``T``-matrix approximation become
+
+gives the self-energies
+
 ```math
 \begin{align*}
     \Sigma^\lessgtr_{ij, \uparrow}  (t, t') = \mathrm{i}U(t)U(t') T^\lessgtr_{ij}(t, t') G^\gtrless_{ji, \downarrow}(t', t),\\
@@ -30,7 +35,11 @@ the new self-energies in ``T``-matrix approximation become
 \end{align*}
 ```
 
-While we keep the _same initial conditions_ as in [Fermi-Hubbard Model I](@ref FHM_I), we intrdoce a new data `struct` that also holds the ``T``-matrix (and the "bubbles" ``\Phi`` since this is more efficient):
+## Initial conditions
+
+Reuse the model and functions from [part I](@ref FHM_I) with freshly initialized
+Green functions. Store both ``T`` and ``\Phi`` alongside the self-energies.
+
 ```julia
 Base.@kwdef struct FermiHubbardDataTM{T}
     GL_u::T
@@ -58,25 +67,28 @@ data.TG[1, 1] = -1.0im .* GG_u[1, 1] .* GG_d[1, 1]
 data.ΦL[1, 1] = data.TL[1, 1]
 data.ΦG[1, 1] = data.TG[1, 1]
 ```
-!!! note
-    As should be clear from the new definition of the self-energies in terms of the ``T``-matrix, the former now contain additional time integrals. This means that at every time step, on top of the Volterra integro-differential equations (VIDEs), we now also have to solve so-called _Volterra integral equations_ (VIEs). Furthermore, it is important for stability reasons to solve these VIEs _implicitly_. For a more detailed discussion, please consult [our paper](https://doi.org/10.21468/SciPostPhysCore.5.2.030).
 
-For each pair of times, only the newest endpoint remains unknown in the
-quadrature sums. The equations are linear in these endpoint matrices, so they
-can be solved directly. Write the known contributions as ``b_L,b_G`` and set
+## Implicit endpoint solve
+
+For stability, solve the [Volterra integral equation](https://doi.org/10.21468/SciPostPhysCore.5.2.030)
+for ``T`` implicitly. At each time pair, only the newest endpoint is unknown.
+Collect the known terms in ``b_L,b_G`` and set
 ``A=I+q_1(t)(\Phi^>(t,t)-\Phi^<(t,t))``, where ``q_a(s)=h_a(s)U(s)``.
 Away from the diagonal, ``A T^<=b_L`` and ``A T^>=b_G``. On the diagonal,
 ``q_1(t)=q_2(t)`` and subtracting the two equations gives
 ``\Delta=T^>-T^<=b_G-b_L``. The remaining solve is
 ``A T^<=b_L+q_2(t)\Phi^<(t,t)\Delta``.
 
-[As in part I](@ref FHM_I), we define our `FermiHubbardModel`, yet this time with a stronger interaction:
+Increase the interaction strength to `U₀ = 2.0`.
+
 ```julia
 # Interaction parameter
 const U₀ = 2.0
 model = FermiHubbardModel(U = t -> U₀)
 ```
-The previous callback `second_Born!` is now replaced with the following:
+
+Replace `second_Born!` with `T_matrix!`.
+
 ```julia
 # Callback function for the self-energies
 function T_matrix!(model, data, times, h1, h2, t, t′)
@@ -124,7 +136,11 @@ function T_matrix!(model, data, times, h1, h2, t, t′)
     ΣG_d[t, t′] = 1.0im .* U_tt′ .* TG[t, t′] .* transpose(GL_u[t′, t])
 end
 ```
-For a given final time `tmax`, and tolerances `atol` and `rtol`, [`kbsolve!`](@ref) is ready to solve the problem:
+
+## Time evolution
+
+Reuse `fv!`, `fd!`, `tmax` and the tolerances from part I.
+
 ```julia
 # Call the solver
 sol = kbsolve!(
@@ -139,9 +155,10 @@ sol = kbsolve!(
         stop = x -> (println("t: $(x[end])"); flush(stdout); false)
     )
 ```
-The published comparison at `tmax=32` and `atol = 1e-2 rtol` is shown below. It
-predates the Hartree-sign correction in the present examples.
+
+The published comparison at `tmax=32` and `atol = 1e-2 * rtol` predates
+the Hartree-sign correction.
 
 ![Comparison of T-matrix and second Born approximations for different tolerances](../assets/FermiHubbard_II.png)
 
-This confirms that the resummation performed by the T-matrix is indeed superior to the second Born approximation in the current regime of large ``U`` and small occupation numbers!
+See the [T-matrix notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/fermi-hubbard-TM.ipynb) for the full example.

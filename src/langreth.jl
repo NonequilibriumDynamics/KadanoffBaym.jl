@@ -1,10 +1,10 @@
 abstract type AbstractTimeOrderedGreenFunction end
 
 """
-    TimeOrderedGreenFunction(L::AbstractMatrix, G::AbstractMatrix)
+    TimeOrderedGreenFunction(L, G)
 
-The lesser (`L`) and greater (`G`) components on a common time grid.
-Entries may be scalars or matrices; no time-exchange symmetry is assumed.
+Pair lesser (`L`) and greater (`G`) components on one time grid.
+Entries may be scalars or matrices with no assumed time-exchange symmetry.
 """
 struct TimeOrderedGreenFunction{T} <: AbstractTimeOrderedGreenFunction
   L::T   # Lesser
@@ -15,14 +15,12 @@ Base.:*(a::Number, g::TimeOrderedGreenFunction) = TimeOrderedGreenFunction(a * l
 Base.:+(g1::TimeOrderedGreenFunction, g2::TimeOrderedGreenFunction) = TimeOrderedGreenFunction(lesser(g1) + lesser(g2), greater(g1) + greater(g2))
 
 """
-    conv(L::AbstractTimeOrderedGreenFunction, R::AbstractTimeOrderedGreenFunction, ws::UpperTriangular)
+    conv(L, R, ws::UpperTriangular)
 
-Return the time convolution ``C=L*R`` using the Langreth rules,
-``C^{\\lessgtr}=L^R*R^{\\lessgtr}+L^{\\lessgtr}*R^A``.
-
-`ws[k,i]` is the weight at sample `k` for integration from the initial time
-through time `i`. Both functions use this grid; matrix-valued entries retain
-the multiplication order shown above.
+Compute the Langreth convolution
+``C^{\\lessgtr}=L^R*R^{\\lessgtr}+L^{\\lessgtr}*R^A``
+on a shared grid. `ws[k,i]` weights sample `k` in the integral up to time `i`.
+Matrix products follow the order shown.
 """
 function conv(L::AbstractTimeOrderedGreenFunction, R::AbstractTimeOrderedGreenFunction, ws::UpperTriangular)
   Lᴿ, Rᴬ = retarded(L), advanced(R)
@@ -38,29 +36,29 @@ function conv(L::AbstractTimeOrderedGreenFunction, R::AbstractTimeOrderedGreenFu
 end
 
 """
-    greater(g::AbstractTimeOrderedGreenFunction)
+    greater(g)
 
-Extract the *greater* Keldysh component ``G^>(t,t')``.
+Return the greater component ``G^>(t,t')``.
 """
 greater(g::TimeOrderedGreenFunction) = g.G
 
 """
-    lesser(g::AbstractTimeOrderedGreenFunction)
+    lesser(g)
 
-Extract the *lesser* Keldysh component ``G^<(t,t')``.
+Return the lesser component ``G^<(t,t')``.
 """
 lesser(g::TimeOrderedGreenFunction) = g.L
 
 """
-    advanced(g::AbstractTimeOrderedGreenFunction)
+    advanced(g)
 
-Return the advanced component ``G^A(t,t') = \\theta(t'-t)(G^< - G^>)`` with the diagonal included.
+Return the upper triangle of ``G^< - G^>``, including the diagonal.
 """
 advanced(g::TimeOrderedGreenFunction) = UpperTriangular(lesser(g) - greater(g))
 
 """
-    retarded(g::AbstractTimeOrderedGreenFunction)
+    retarded(g)
 
-Return the retarded component ``G^R(t,t') = \\theta(t-t')(G^> - G^<)`` with the diagonal included.
+Return the lower triangle of ``G^> - G^<``, including the diagonal.
 """
 retarded(g::TimeOrderedGreenFunction) = LowerTriangular(greater(g) - lesser(g))

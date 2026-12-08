@@ -1,27 +1,20 @@
 """
-    wigner_transform(x::AbstractMatrix; ts=1:size(x,1), fourier=true)
+    wigner_transform(x::AbstractMatrix; ts=1:size(x, 1), fourier=true)
 
-Return the Wigner-Ville transform of the square two-time array `x`:
+Return `(x_W, (ω, ts))` for a square two-time array, using
+``x_W(ω,T) = ∫dτ\\, x(T+τ/2,T-τ/2) e^{+iωτ}``.
+Load an FFT backend such as FFTW for the Fourier transform.
+With `fourier=false`, return the lag samples and axes `(τ, ts)`.
 
-``x_W(ω, T) = ∫dτ x(T + τ/2, T - τ/2) e^{+i ω τ}``.
+Supply one finite, uniformly spaced time per row in increasing order.
+Fourier mode needs at least two samples. Ranges use their declared step.
 
-The result is `(x_W, (ω, ts))`. With `fourier=false`, return the lag representation
-``x_W(τ,T)=x(T+τ/2,T-τ/2)`` and axes `(τ, ts)` instead.
+The output has the shape of `x`. Center times lie on `ts` and lags are
+spaced by twice the time step. Pairs with odd `i+j` fall between centers
+and are omitted, so the transform can lose information.
 
-`ts` must be an increasing, finite, uniformly spaced time grid of length
-`size(x,1)`, defaulting to `1:size(x,1)`. Fourier transformation requires at
-least two samples; `fourier=false` also accepts one. Ranges use their declared
-step rather than differences of rounded samples.
-
-The output has the same shape as `x`, with center times `T = ts` and twice the
-input time spacing along the lag axis. Only pairs with even `i+j` have centers on
-this grid; the other pairs are omitted, so this discrete transform is not
-invertible for arbitrary `x`.
-
-# References
-<https://en.wikipedia.org/wiki/Wigner_distribution_function>
-
-<http://tftb.nongnu.org>
+See the [Wigner distribution](https://en.wikipedia.org/wiki/Wigner_distribution_function)
+and the [Time-Frequency Toolbox](http://tftb.nongnu.org).
 """
 function wigner_transform(x::AbstractMatrix; ts=1:size(x, 1), fourier=true)
   LinearAlgebra.checksquare(x)
@@ -63,22 +56,13 @@ function uniform_spacing(xs)
   return h
 end
 
-""" 
-    ft(xs, ys; inverse = false)
+"""
+    ft(xs, ys; inverse=false)
 
-Fourier transform of the points `(xs, ys)`:
-
-if `inverse`
-
-``ŷ(t) = ∫dω/(2π) y(ω) e^{- i ω t}``
-
-else
-
-``ŷ(ω) = ∫dt y(t) e^{+ i ω t}``
-
-Returns a tuple of the Fourier transformed points `(x̂s, ŷs)`
-and requires at least two distinct paired samples with positive finite uniform
-spacing. Ranges use their declared step.
+Return the transformed grid and values `(x̂s, ŷs)`. The forward transform
+uses ``∫dt\\, y(t)e^{+iωt}`` and the inverse uses ``∫dω\\, y(ω)e^{-iωt}/(2π)``.
+Supply at least two paired samples on a finite, increasing, uniform grid.
+Ranges use their declared step.
 """
 function ft(xs, ys; inverse::Bool = false)
   L = length(xs)

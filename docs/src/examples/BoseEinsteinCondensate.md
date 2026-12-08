@@ -1,11 +1,12 @@
 # [Bose-Einstein Condensate](@id BEC)
 
-In this example we will use `KadanoffBaym.jl` to study _dephasing_ in Bose-Einstein condensates (see Chp. 3 [here](https://bonndoc.ulb.uni-bonn.de/xmlui/handle/20.500.11811/8961)). To do this, we will need to solve _one-time_ differential equations for the condensate amplitude ``\varphi(t)`` and the so-called equal-time _Keldysh Green_ function ``G^K(t, t)``.
+Dephasing transfers particles out of the condensate. We track the condensate
+amplitude ``\varphi(t)`` and the equal-time Keldysh function ``G^K(t,t)``.
+[Chapter 3](https://bonndoc.ulb.uni-bonn.de/xmlui/handle/20.500.11811/8961)
+derives their equations of motion.
 
-!!! hint
-    A [Jupyter notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/bose-einstein-condensate.ipynb) for this example is available in our [examples folder](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/tree/master/examples).
+The Lindblad master equation is
 
-The Lindblad master equation describing this systems reads
 ```math
 \begin{align}
     \begin{split}
@@ -15,7 +16,9 @@ The Lindblad master equation describing this systems reads
 \end{align}
 ```
 
-where $\lambda > 0$ is the loss parameter, $\gamma > 0$ represents the corresponding gain, and $D > 0$ is the constant that introduces dephasing. The derivation for the equations of motion for $\varphi(t)$ and $G^K(t, t)$ is again given [here](https://bonndoc.ulb.uni-bonn.de/xmlui/handle/20.500.11811/8961) and leads to
+Here ``\lambda``, ``\gamma`` and ``D`` are the loss, gain and dephasing rates.
+The equations of motion are
+
 ```math
 \begin{align}
     \begin{split}
@@ -24,7 +27,10 @@ where $\lambda > 0$ is the loss parameter, $\gamma > 0$ represents the correspon
     \end{split}
 \end{align}
 ```
-To make these expressions more transparent, we set $\varphi(t) = \sqrt{2N(t)}\mathrm{e}^{i \theta(t)}$ and $G^K(t, t) = -i{(2\delta N(t) + 1)}$, where $N$ and $\delta N$ are the condensate and non-condensate occupation, respectively. For these quantities, we obtain
+
+Write ``\varphi(t)=\sqrt{2N(t)}e^{i\theta(t)}`` and ``G^K(t,t)=-i(2\delta N(t)+1)``.
+The condensate and non-condensate occupations, ``N`` and ``\delta N``, obey
+
 ```math
 \begin{align}
     \begin{split}
@@ -34,8 +40,11 @@ To make these expressions more transparent, we set $\varphi(t) = \sqrt{2N(t)}\ma
 \end{align}
 ```
 
+## Initial conditions
 
-Translating all of this into code is now straightforward! We start by defining the condensate and the _Keldysh_ Green function along with their initial conditions:
+Set both loss and gain to zero to isolate dephasing. Use [`OnePoint`](@ref)
+for the condensate amplitude.
+
 ```julia
 using KadanoffBaym, LinearAlgebra
 
@@ -60,7 +69,11 @@ GK[1, 1] = -im * (2δN + 1)
 φ[1] = sqrt(2N)
 ```
 
-In the next step, we write down the equations of motion:
+## Time evolution
+
+Only the diagonal of `GK` enters the equations, so `fv!` returns a zero
+derivative. `fd!` advances `GK[t,t]` and `f1!` advances `φ[t]`.
+
 ```julia
 # we leave the vertical equation empty since we can solve for GK in equal-time only
 function fv!(out, ts, h1, h2, t, t′)
@@ -78,9 +91,10 @@ function f1!(out, ts, h1, t)
 end
 ```
 
-Calling the solver is again a one-liner:
+Pass the one-time field and its derivative through `v0` and `f1!`.
+
 ```julia
 sol = kbsolve!(fv!, fd!, [GK,], (0.0, 1.0); atol=1e-6, rtol=1e-4, v0 = [φ,], f1! =f1!)
 ```
 
-If you want a plot of the results, you can find it in our corresponding [Jupyter notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/bose-einstein-condensate.ipynb).
+See the [notebook](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/examples/bose-einstein-condensate.ipynb) for occupation plots.

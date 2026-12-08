@@ -10,21 +10,18 @@
 [![license](https://img.shields.io/github/license/NonequilibriumDynamics/KadanoffBaym.jl)](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/blob/master/LICENSE)
 [![DOI](https://img.shields.io/badge/DOI-10.21468%2FSciPostPhysCore.5.2.030-blue)](https://doi.org/10.21468/SciPostPhysCore.5.2.030)
 
-## Overview
+KadanoffBaym.jl solves the Kadanoff–Baym equations on an adaptive time grid in Julia.
 
-`KadanoffBaym.jl` is an *adaptive* solver for Kadanoff-Baym equations written in Julia. To learn more about the solver and Kadanoff-Baym equations, have a look into our [accompanying paper](https://doi.org/10.21468/SciPostPhysCore.5.2.030).
-
-## Documentation
-
-The documentation can be found [here](https://nonequilibriumdynamics.github.io/KadanoffBaym.jl).
+[Documentation and examples](https://nonequilibriumdynamics.github.io/KadanoffBaym.jl) · [Method paper](https://doi.org/10.21468/SciPostPhysCore.5.2.030)
 
 ## Contributing
 
-This is meant to be a community project and all contributions, via [issues](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/issues), [PRs](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/pulls) and [discussions](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/discussions) are encouraged and greatly appreciated.
+We welcome [issues](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/issues), [pull requests](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/pulls) and [discussions](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/discussions).
 
 ## Citing
 
-If you use `KadanoffBaym.jl` in your research, please cite our work:
+If you use KadanoffBaym.jl in your research, please cite the method paper.
+
 ```
 @Article{10.21468/SciPostPhysCore.5.2.030,
 	title={{Adaptive Numerical Solution of Kadanoff-Baym Equations}},
