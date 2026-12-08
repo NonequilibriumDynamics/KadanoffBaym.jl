@@ -60,12 +60,9 @@ The remaining keywords configure the default Adams method. With another
   - `kmax::Integer`: Maximum Adams order.
   - `kmax_vie::Integer`: Maximum polynomial degree for memory quadrature.
   - `quadrature::Symbol`: `:smooth` uses polynomial interpolation of the memory
-    kernels. `:piecewise` permits a continuous kernel with a derivative cusp
-    at `t2`, using quadratic panels within each branch or trapezoids where
-    fewer samples are available. It caps `kmax_vie` at two and `kmax` at
-    `kmax_vie + 1`. The panel rule depends only on the grid, including on restart.
-    `:split` uses higher-order interpolation separately on either side of `t2`,
-    with degree at most `kmax_vie`. It removes clustered stencil nodes if the
+    kernels. For a continuous kernel with a derivative cusp at `t2`, `:split`
+    interpolates on each side with degree at most `kmax_vie`.
+    It removes clustered stencil nodes if the
     absolute weight sum exceeds 256 times the interval length, and leaves the
     Adams order limit unchanged. This option can improve cusp-containing kernels
     but can cost more than `:smooth` on smooth memory problems.
@@ -76,7 +73,7 @@ The remaining keywords configure the default Adams method. With another
 `kbsolve!` mutates `u0` and `v0` and returns `(t=times, w=weights)`.
 The default method uses an Adams predictor followed by one Adams–Moulton
 correction. Memory kernels must be smooth across each quadrature stencil;
-`:piecewise` and `:split` permit a derivative cusp, but not a jump in the kernel value.
+`:split` permits a derivative cusp, but not a jump in the kernel value.
 
 The tolerances do not bound accumulated solution or memory-quadrature error.
 Check convergence by reducing `dtmax` and refining any supplied initial history.

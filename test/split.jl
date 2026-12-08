@@ -108,5 +108,50 @@ end
   end
 end
 
+@testset "Split matrix memory integrals on restart" begin
+  A = [0.05 0.1; 0.1 -0.05]
+  B = -[1.0 0.2; 0.2 0.6]
+  C = [0.8 -0.3; -0.3 1.2]
+  F₀ = im * [1.0 0.2; 0.2 0.5]
+  # F′ = AF + BYC, Y′ = F gives G(t, s) = F(t - s) on the lower triangle.
+  M = [kron(Matrix{Float64}(I, 2, 2), A) kron(transpose(C), B);
+    Matrix{Float64}(I, 4, 4) zeros(4, 4)]
+  F(t) = reshape((exp(t * M) * [vec(F₀); zeros(ComplexF64, 4)])[1:4], 2, 2)
+  G = GreenFunction(reshape(copy(F₀), 2, 2, 1, 1), SkewHermitian)
+  function fv!(out, ts, w1, w2, i, j)
+    integral = sum(w1[s] * G[s, j] for s in eachindex(w1)) -
+      sum(w2[s] * G[s, j] for s in eachindex(w2))
+    out[1] .= A * G[i, j] + B * integral * C
+    return nothing
+  end
+  fd!(out, args...) = (out[1] .= 0; nothing)
+  opts = (; quadrature=:split, atol=1e-7, rtol=1e-7, dtini=0.6)
+  first = kbsolve!(fv!, fd!, [G], (0.0, 0.4); opts...)
+  sol = kbsolve!(fv!, fd!, [G], (first.t, 1.0); opts...)
+  n = length(sol.t)
+  @test G[1, n] == -adjoint(G[n, 1])
+  @test sol.t[end] == 1.0
+  @test maximum(norm(G[i, j] - F(sol.t[i] - sol.t[j])) for i in 1:n for j in 1:i) < 1e-5
+end
+
+@testset "Nonlinear split memory integral" begin
+  # The exact solution 1 + |t - s| has a cusp across the diagonal.
+  errors = Float64[]
+  for h in (1/16, 1/32, 1/64)
+    G = GreenFunction(ones(1, 1), Symmetrical)
+    function fv!(out, ts, w1, w2, i, j)
+      integral = ((1 + ts[j])^3 + (1 + ts[i] - ts[j])^3 - 2) / 3
+      out[1] = 1 + sum(w1[s] * G[s, j]^2 for s in eachindex(w1)) - integral
+      return nothing
+    end
+    fd!(out, args...) = (out[1] = 0; nothing)
+    sol = kbsolve!(fv!, fd!, [G], (0.0, 1.0);
+      quadrature=:split, atol=1e3, rtol=1e3, dtini=h, dtmax=h)
+    push!(errors, maximum(abs(G[i, j] - 1 - abs(t - s))
+      for (i, t) in enumerate(sol.t), (j, s) in enumerate(sol.t)))
+  end
+  @test all(errors[1:end-1] .> 4 .* errors[2:end])
+  @test errors[end] < 1e-5
+end
 
 end # module

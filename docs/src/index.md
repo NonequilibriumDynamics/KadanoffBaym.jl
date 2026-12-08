@@ -143,43 +143,24 @@ justify it. The default Adams method uses only samples from each stored prefix.
 For a continuous kernel with a derivative cusp at its second time argument, use
 
 ```julia
-sol = kbsolve!(fv!, fd!, [G], (t0, tmax); quadrature=:piecewise)
+sol = kbsolve!(fv!, fd!, [G], (t0, tmax); quadrature=:split)
 ```
 
-On a panel ``[t_i,t_{i+1}]`` of width ``h``, the rule uses the closest past node
-``t_\ell`` on the same branch satisfying ``t_i-t_\ell\ge h``. It integrates the
-quadratic interpolant through these three nodes, or uses a trapezoid if no such
-node exists. With ``r=h/(t_i-t_\ell)\le1``, the weights are
-
-```math
-h\left(-\frac{r^2}{6(1+r)},\;\frac12+\frac r6,\;
-                         \frac{3+2r}{6(1+r)}\right).
-```
-
-Their absolute sum is at most ``7h/6``. For a kernel with three bounded
-derivatives on each branch, the accumulated quadrature error is ``O(H^3)``,
-where ``H`` is the largest panel width, including the supplied history. The
-rule caps the memory polynomial degree at two and the Adams order at three;
-smaller `kmax_vie` and `kmax` remain valid upper bounds.
-
-Splitting at ``t_j`` replaces stencils that cross the cusp by trapezoids.
-The rule depends only on the grid and is reproduced on restart. Callback weights
-are temporary; copy them if they must outlive the evaluation. The returned
-`sol.w` contains the cumulative unsplit weights. A jump in the kernel value
-requires separate one-sided endpoint values and is not covered by this rule.
+A jump in the kernel value requires separate one-sided endpoint values and
+is outside the scope of this rule.
 
 `atol` and `rtol` control the Adams local error estimate, not accumulated solution
 error or memory-quadrature error. Check convergence by refining `dtmax` and any
 supplied initial history. Smaller future steps cannot repair unresolved past
 integrals.
 
-For higher-order interpolation on each side of a continuous diagonal cusp,
-`quadrature=:split` is also available. It uses degree at most `kmax_vie` without
-capping the Adams order. A stencil is reduced by removing clustered samples
-when the absolute sum of its weights exceeds 256 times the integration-interval
-length. This limits amplification of sample errors; it does **not** bound the
-quadrature truncation error. Polynomial exactness is determined by the retained
-stencil, and short branches necessarily start at lower degree.
+The split rule interpolates on each side of the cusp to degree at most
+`kmax_vie` without capping the Adams order. Set `kmax_vie=1` for the
+composite trapezoidal rule. At higher degrees the solver removes clustered
+samples when the absolute sum of the weights exceeds 256 times the interval
+length. This limits amplification of sample errors. The quadrature truncation
+error still depends on the kernel and the retained stencil. Short branches
+necessarily start at lower degree.
 
 The split weights combine the accepted left-prefix integral with an independent
 right-branch integral. Only the local correction near the split is cached;

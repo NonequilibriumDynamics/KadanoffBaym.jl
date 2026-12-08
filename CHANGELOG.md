@@ -5,7 +5,6 @@
 ### Numerical correctness
 - Correct Adams startup, predictor/corrector pairing, and embedded error estimates. Control all coupled one-time and two-time fields together; preserve accepted history across rejected steps and restarts, respect step limits, and handle mixed time precision.
 - Reconstruct new-column Adams history from the physical lower triangle, eliminating above-diagonal RHS evaluations. Stabilize Volterra weights on uneven grids and rebuild weights for supplied histories.
-- Add `quadrature=:piecewise` for continuous memory kernels with a derivative cusp at the second time argument. It uses causal panel stencils and caps Adams order at three. Tolerances control the Adams estimate; memory quadrature still requires a convergence check.
 - Add optional `quadrature=:split` with higher-order branch interpolation, bounded weight amplification, and cached local boundary corrections. Preserve the default `:smooth` rule and the Adams order limit; the split rule can be faster for diagonal cusps but more expensive for smooth kernels.
 - Correct GreenFunction time-exchange symmetry, copying, indexing, and packed-storage growth. Preserve full Langreth convolution components, including noncommuting matrix blocks, without imposing an invalid skew-Hermitian projection.
 - Correct odd-grid Wigner lag sampling, Float32 output, and Fourier spacing. Document the unchanged Fourier convention and the information omitted by the discrete Wigner representation.
@@ -18,6 +17,7 @@
   one. Added a test that the package has no method ambiguities
 
 ### Implementation and validation
+- Replace SpecialMatrices with a local Björck–Pereyra solve for the Volterra quadrature weights.
 - Support element and range writes on `Symmetrical` and `SkewHermitian` GreenFunctions. Custom types can opt in with `KadanoffBaym.ElementwiseSymmetry` and `KadanoffBaym.mirror_indices`.
 - Avoid thread-launch overhead in single-threaded runs and grow history storage geometrically to reduce repeated copying, without changing numerical stepping or quadrature.
 - Remove RecursiveArrayTools. Store fixed columns, the moving diagonal, and one-time fields separately, with accepted Newton differences and reusable numerical buffers. Preserve independent history for nested field values.

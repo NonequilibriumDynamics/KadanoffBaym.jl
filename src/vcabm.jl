@@ -29,22 +29,15 @@ function vcabm!(problem, u, times;
                 atol=1e-8, rtol=1e-6, dtini=0.0,
                 kmax=12,
                 kmax_vie=max(1, kmax ÷ 2), quadrature=:smooth)
-  quadrature in (:smooth, :piecewise, :split) || throw(ArgumentError("quadrature must be :smooth, :piecewise, or :split"))
-  if quadrature == :piecewise
-    kmax_vie = min(kmax_vie, 2)
-    kmax = min(kmax, kmax_vie + 1)
-  end
+  quadrature in (:smooth, :split) || throw(ArgumentError("quadrature must be :smooth or :split"))
 
   T = eltype(times)
   w = initialize_weights(times, kmax_vie, quadrature)
-  w1 = quadrature == :piecewise && kmax_vie == 2 ? Vector{Vector{T}}() : nothing
-  isnothing(w1) || piecewise_weights!(w1, times, last(w))
   corrections = quadrature == :split ? Vector{Vector{T}}() : nothing
   isnothing(corrections) || split_corrections!(corrections, times, w, kmax_vie)
 
   cache = VCABMCache{T}(kmax, u)
-  weights(i, j) = (isnothing(corrections) ?
-    (!isnothing(w1) && 1 < j < i ? w1[j] : w[i]) :
+  weights(i, j) = (isnothing(corrections) ? w[i] :
     SplitWeights(w[i], corrections[j], max(1, j - kmax_vie) - 1), w[j])
   f!(out, u) = problem(out, u, times, weights, length(times))
   f!(cache.ϕ_n[1], cache.u_prev)
@@ -55,10 +48,9 @@ function vcabm!(problem, u, times;
   end
 
   function step!()
-    k = quadrature in (:piecewise, :split) ? kmax_vie : min(cache.k, kmax_vie)
+    k = quadrature == :split ? kmax_vie : min(cache.k, kmax_vie)
     push!(w, update_weights(last(w), times, k, quadrature))
     isnothing(corrections) || split_corrections!(corrections, times, w, kmax_vie)
-    isnothing(w1) || piecewise_weights!(w1, times, last(w))
 
     predict!(cache, times)
     correct!(cache, f!)

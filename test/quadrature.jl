@@ -2,6 +2,12 @@ module QuadratureTests
 using KadanoffBaym, LinearAlgebra, Test
 
 @testset "Volterra quadrature" begin
+  @testset "Unknown quadrature rules are rejected" begin
+    G = GreenFunction(ones(1, 1), Symmetrical)
+    f!(out, args...) = (out[1] = 0; nothing)
+    @test_throws ArgumentError kbsolve!(f!, f!, [G], (0.0, 1.0); quadrature=:piecewise)
+  end
+
   @testset "Lagrange interval weights" begin
     T = Rational{BigInt}
     ts = T[2, 1, 0]
@@ -109,103 +115,6 @@ end
                  atol=tol, rtol=tol, dtini=0.01, dtmax=0.1)
   @test abs(v[end] - 1 / 6) < 2tol
   @test sum(sol.w[end] .* sol.t) ≈ 1 / 2
-end
-
-@testset "Piecewise weights preserve causal branch quadrature" begin
-  t = Rational{BigInt}.([-1//2, -1//5, 0, 1//3, 4//5, 9//10, 91//100, 911//1000, 13//10])
-  ws = KadanoffBaym.initialize_weights(t, 2, :piecewise)
-  split = Vector{Vector{eltype(t)}}()
-  for i in 3:length(t)
-    KadanoffBaym.piecewise_weights!(split, t, ws[i])
-    for j in 2:(i - 1)
-      w = split[j]
-      direct = [KadanoffBaym.initialize_weights(t[1:j], 2, :piecewise)[end]; zeros(eltype(t), i - j)]
-      direct[j:i] .+= KadanoffBaym.initialize_weights(t[j:i], 2, :piecewise)[end]
-      @test w == direct
-      @test sum(w .* abs.(t[1:i] .- t[j])) == ((t[j] - t[1])^2 + (t[i] - t[j])^2) / 2
-    end
-  end
-
-  for n in (8, 16, 32, 64)
-    t = Rational{BigInt}.(0:n) ./ n
-    j = n ÷ 2 + 1
-    ws = KadanoffBaym.initialize_weights(t, 2, :piecewise)
-    w = KadanoffBaym.piecewise_weights!(Vector{Vector{eltype(t)}}(), t, ws[end])[j]
-    f = [1 + abs(s - t[j]) + (s <= t[j] ? 1 : 2) * (s - t[j])^2 for s in t]
-    @test sum(w .* f) - 11//8 == 1//(2n^3)
-  end
-
-  for T in (Float32, Float64)
-    t = T[0, 0.1, 0.3, 0.7, 1.0]
-    ws = KadanoffBaym.initialize_weights(t, 2, :piecewise)
-    split = KadanoffBaym.piecewise_weights!(Vector{Vector{T}}(), t, ws[5])
-    w = split[3]
-    @test sum(w) ≈ t[end]
-    @test dot(w, t) ≈ t[end]^2 / 2
-    @test split[1] == split[5] == ws[5]
-    @test split[1] !== ws[5]
-  end
-end
-
-@testset "Causal panel selection on arbitrary grids" begin
-  T = Rational{BigInt}
-  for t in (T.([0, 1//10, 11//100, 12//100, 1, 11//10, 10]),
-            T.([0, 1//10000, 1//10, 2//10, 20001//100000, 3//10, 1]))
-    for n in 2:length(t)
-      l, q, δ = KadanoffBaym.piecewise_panel(t[1:n])
-      h = t[n] - t[n - 1]
-      x = [t[l], t[n - 1], t[n]]
-      @test sum(q) == h
-      @test sum(q .* x) == (t[n]^2 - t[n - 1]^2) / 2
-      @test sum(abs, q) <= 7h / 6
-      @test sum(δ) == 0
-      if !iszero(δ[1])
-        @test sum(q .* x.^2) == (t[n]^3 - t[n - 1]^3) / 3
-        d = t[n - 1] - t[l]
-        @test (t[n]^4 - t[n - 1]^4) / 4 - sum(q .* x.^3) == -h^3 * (h + 2d) / 12
-      end
-    end
-  end
-
-  for T in (Float32, Float64)
-    t = T[0, 0.01, 0.02, 0.1, nextfloat(T(0.1)), 0.11, 0.12]
-    w = KadanoffBaym.initialize_weights(t, 2, :piecewise)[end]
-    @test sum(abs, w) <= 7t[end] / 6
-    @test sum(w) ≈ t[end] rtol=4eps(T)
-    @test sum(w .* t) ≈ t[end]^2 / 2 rtol=4eps(T)
-  end
-
-  errors = Float64[]
-  for n in (16, 32, 64)
-    t = sort!([collect(range(0, 1; length=n + 1)); nextfloat(0.5); nextfloat(nextfloat(0.5))])
-    w = KadanoffBaym.initialize_weights(t, 2, :piecewise)[end]
-    push!(errors, abs(sum(w .* exp.(t)) - expm1(1)))
-  end
-  @test all(7 .< errors[1:2] ./ errors[2:3] .< 9)
-end
-
-@testset "Piecewise weights depend only on the current grid" begin
-  t = Rational{BigInt}.([0, 1//10, 11//100, 12//100])
-  split = Vector{Vector{eltype(t)}}()
-  for endpoint in (1, 1//5, 1//2, 1//5)
-    trial = [t; endpoint]
-    base = KadanoffBaym.initialize_weights(trial, 2, :piecewise)[end]
-    saved = copy(base)
-    KadanoffBaym.piecewise_weights!(split, trial, base)
-    @test base == saved
-    @test split == KadanoffBaym.piecewise_weights!(Vector{Vector{eltype(t)}}(), trial, base)
-    for j in 2:length(t)
-      w = split[j]
-      direct = [KadanoffBaym.initialize_weights(trial[1:j], 2, :piecewise)[end]; zeros(eltype(t), length(trial) - j)]
-      direct[j:end] .+= KadanoffBaym.initialize_weights(trial[j:end], 2, :piecewise)[end]
-      @test w == direct
-    end
-  end
-  base = KadanoffBaym.initialize_weights(t[1:3], 2, :piecewise)[end]
-  KadanoffBaym.piecewise_weights!(split, t, base)
-  @test length(split) == 3
-  @test all(w -> length(w) == 3, split)
-  @test split[1] == split[end] == base
 end
 
 end # module

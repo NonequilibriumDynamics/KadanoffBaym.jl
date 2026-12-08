@@ -1,7 +1,6 @@
 module KadanoffBaym
 
 using LinearAlgebra
-using SpecialMatrices
 using AbstractFFTs
 
 include("utils.jl")
