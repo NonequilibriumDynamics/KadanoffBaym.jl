@@ -1,6 +1,6 @@
 # Papers citing KadanoffBaym.jl
 
-The following papers cite [our work](https://doi.org/10.21468/SciPostPhysCore.5.2.030). If your paper is missing, please [open an issue](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/issues) or a pull request.
+To add a paper citing the [method](https://doi.org/10.21468/SciPostPhysCore.5.2.030), [open an issue](https://github.com/NonequilibriumDynamics/KadanoffBaym.jl/issues) or a pull request.
 
 1. Skachkov *et al.*, [Linear and nonlinear optical response based on many-body GW-Bethe-Salpeter and Kadanoff-Baym approaches for two-dimensional layered semiconductors](https://doi.org/10.1038/s41699-025-00627-4), npj 2D Mater. Appl. **10**, 15 (2026)
 2. Erpenbeck *et al.*, [Compact representation and long-time extrapolation of real-time data for quantum systems using the ESPRIT algorithm](https://doi.org/10.1103/8vzv-y74m), Phys. Rev. B **113**, 115129 (2026)

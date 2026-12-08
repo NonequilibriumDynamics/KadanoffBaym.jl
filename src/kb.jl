@@ -1,181 +1,180 @@
 """
-    kbsolve!(fv!::Function, fd!::Function, u0::Vector{<:AbstractGreenFunction}, (t0, tmax)::Tuple{Union{Real, Vector{<:Real}}, Real})
+    kbsolve!(fv!, fd!, u0, (t0, tmax); kwargs...)
 
-Solves the 2-time Voltera integro-differential equation
+Evolve the two-time Green functions in `u0` up to `tmax`. To restart,
+pass a strictly increasing vector of times as `t0` and supply the matching
+field history. The solver updates `u0` and optional one-time fields `v0`
+in place and returns `(t=times, w=weights)` for accepted times.
 
-``
-du(t_1,t_2) / dt_1 = f_v(t_1,t_2) = v[u,t_1,t_2] + ∫_{t0}^{t1} dτ K_1^v[u,t_1,t_2,τ] + ∫_{t0}^{t2} dτ K_2^v[u,t_1,t_2,τ]
-``
+# Equations
 
-``
-du(t_1,t_2) / dt_2 = f_h(t_1,t_2) = h[u,t_1,t_2] + ∫_{t0}^{t1} dτ K_1^h[u,t_1,t_2,τ] + ∫_{t0}^{t2} dτ K_2^h[u,t_1,t_2,τ]
-``
+Write the derivative of field `a` to `out[a]`. The indices `i` and `j` refer
+to `ts`. The default solver uses `i == length(ts)` and `j ≤ i`. Symmetry
+determines the upper triangle.
 
-for 2-point functions `u0` from `t0` to `tmax`.
+- `fv!(out, ts, w1, w2, i, j)` computes ``\\partial_1 G_a(t_i,t_j)``,
+  including its limit at `j == i`.
+- `fd!(out, ts, w1, w2, i, j)` runs at `i == j` and computes
+  ``dG_a(t,t)/dt = (\\partial_1 + \\partial_2)G_a(t,t)``.
+- For one-time fields, pass `v0` and `f1!(out, ts, w1, i)` to compute
+  ``dv_a(t_i)/dt``.
 
-# Parameters
-  - `fv!(out, ts, w1, w2, t1, t2)`: The right-hand side of ``du(t_1,t_2)/dt_1`` 
-    on the time-grid (`ts` x `ts`). The weights `w1` and `w2` can be used to integrate
-    the Volterra kernels `K1v` and `K2v` as `sum_i w1_i K1v_i` and  `sum_i w2_i K2v_i`,
-    respectively. The output is saved in-place in `out`, which has the same shape as `u0`
-  - `fd!(out, ts, w1, w2, t1, t2)`: The right-hand side of ``(du(t_1,t_2)/dt_1 + du(t_1,t_2)/dt_2)|_{t_2 → t_1}``
-  - `u0::Vector{<:GreenFunction}`: List of 2-point functions to be integrated
-  - `(t0, tmax)`: A tuple with the initial time(s) `t0` – can be a vector of 
-    past times – and final time `tmax`
+`out[a] = value` copies into field storage and preserves its axes and element
+type. Use `out[a] .= value` for in-place array updates. Calls to `fv!` can
+run concurrently, so keep workspaces local to each thread.
 
-# Optional keyword parameters
-  - `f1!(out, ts, w1, t1)`: The right-hand-side of ``dv(t_1)/dt_1``. The weight `w1`
-    can be used to integrate the Volterra kernel and the output is saved in-place in `out`, 
-    which has the same shape as `v0`
-  - `v0::Vector{<:GreenFunction}`: List of 1-point functions to be integrated
-  - `callback(ts, w1, w2, t1, t2)`: A function that gets called everytime the 
-    2-point function at *indices* (`t1`, `t2`) is updated. Can be used to update
-    functions which are not being integrated, such as self-energies
-  - `stop(ts)`: A function that gets called at every time-step that stops the 
-    integration when it evaluates to `true`
-  - `atol::Real`: Absolute tolerance (components with magnitude lower than 
-    `atol` do not guarantee number of local correct digits)
-  - `rtol::Real`: Relative tolerance (roughly the local number of correct digits)
-  - `dtini::Real`: Initial step-size
-  - `dtmax::Real`: Maximal step-size
-  - `qmax::Real`: Maximum step-size factor when adjusting the time-step
-  - `qmin::Real`: Minimum step-size factor when adjusting the time-step
-  - `γ::Real`: Safety factor for the calculated time-step such that it is 
-    accepted with a higher probability
-  - `kmax::Integer`: Maximum order of the adaptive Adams method
-  - `kmax_vie::Integer`: Maximum order of interpolant of the Volterra integrals
-    Heuristically, it seems that having too high of a `kmax_vie` can result in numerical
-    instabilities
+`w1` and `w2` integrate up to `ts[i]` and `ts[j]`, respectively. For example,
+use `sum(w1[k] * K(k) for k in eachindex(w1))`. Accept `AbstractVector`
+weights and copy them if needed after the call.
 
-# Notes
-  - Due to high memory and computation costs, `kbsolve!` mutates the initial condition `u0` 
-    and only works with in-place rhs functions, unlike standard ODE solvers.
-  - The Kadanoff-Baym timestepper is a 2-time generalization of the variable Adams method
-    presented in E. Hairer, S. Norsett and G. Wanner, *Solving Ordinary Differential Equations I: Non-
-    stiff Problems*, vol. 8, Springer-Verlag Berlin Heidelberg, ISBN 978-3-540-56670-0,
-    [doi:10.1007/978-3-540-78862-1](https://doi.org/10.1007/978-3-540-78862-1) (1993).
+# Options
+
+- `callback(ts, w1, w2, i, j)` updates auxiliary fields such as self-energies
+  before derivative evaluation on the initial row and every trial row.
+- `stop(ts)` ends the solve when it returns `true`. It sees only accepted times.
+- `dtini=0` selects the initial step automatically. `dtmax=Inf` sets no upper limit.
+- `qmin=1//5` and `qmax=5` bound the step-size factor. `γ=9//10` is its safety factor.
+- `solver=KadanoffBaym.vcabm!` selects the integration method. See
+  [`KadanoffBaym.KBProblem`](@ref) for the interface.
+
+# Adams options
+
+- `atol=1e-8` and `rtol=1e-6` control the local Adams error estimate. They do
+  not bound accumulated error or memory quadrature error.
+- `kmax=12` limits the Adams order. `kmax_vie=max(1, kmax ÷ 2)` limits the
+  polynomial degree for memory quadrature.
+- `quadrature=:smooth` assumes smooth kernels. Use `:split` for a continuous
+  kernel with a derivative cusp at `ts[j]`. `sol.w` stores the unsplit weights.
+
+A custom `solver` receives its own method-specific keywords.
 """
-function kbsolve!(fv!::Function, fd!::Function, u0::Vector{<:AbstractGreenFunction}, (t0, tmax)::Tuple{Union{Real, Vector{<:Real}}, Real}; 
-                  f1! =nothing, v0::Vector=[],
-                  callback=(x...)->nothing, stop=(x...)->false,
-                  atol=1e-8, rtol=1e-6, dtini=0.0, dtmax=Inf, qmax=5, qmin=1 // 5, γ=9 // 10, kmax=12, kmax_vie=kmax ÷ 2)
+function kbsolve!(fv!, fd!, u0::Vector{<:AbstractGreenFunction},
+                  (t0, tmax)::Tuple{Union{Real, Vector{<:Real}}, Real};
+                  f1! =nothing, v0::Vector=[], callback=(x...)->nothing,
+                  solver=vcabm!, dtini=0.0, dtmax=Inf,
+                  qmax=5, qmin=1 // 5, γ=9 // 10, stop=(x...)->false, kwargs...)
+  t0 = t0 isa Real ? [t0] : t0
+  T = float(promote_type(eltype(t0), typeof(tmax)))
+  times, tmax = T.(t0), T(tmax)
+  @assert all(>(0), diff(times)) "Initial time-grid must be strictly increasing"
+  @assert last(times) <= tmax "Only t0 <= tmax supported"
 
-  # Support for an initial time-grid
-  if t0 isa Real
-    t0 = [t0]
-  else
-    @assert issorted(t0) "Initial time-grid is not in ascending order"
-  end
-  @assert last(t0) <= tmax "Only t0 <= tmax supported"
-
-  # Holds the information about the integration
-  state = (u=u0, v=v0, t=t0, w=initialize_weights(t0), start=[true])
-
-  # Holds the information necessary to integrate
-  cache = let
-    t1 = length(state.t)
-    VCABMCache{eltype(state.t)}(kmax, VectorOfArray([[u[t1, t2] for t2 in 1:t1] for u in state.u]))
-  end
-
-  cache_v = isempty(state.v) ? nothing : let
-    t1 = length(state.t)
-    cache_v = VCABMCache{eltype(state.t)}(kmax, VectorOfArray([[v[t1],] for v in state.v]))
-    cache_v.dts = cache.dts
-    cache_v
-  end
-
-  # The rhs is reshaped into a univariate problem
-  f2v!(t1, t2) = fv!(view(cache.f_next, t2, :), state.t, state.w[t1], state.w[t2], t1, t2)
-  f2d!(t1, t2) = fd!(view(cache.f_next, t2, :), state.t, state.w[t1], state.w[t2], t1, t2)
-
-  function f2t!()
-    t1 = length(state.t)
-    Threads.@threads for t2 in 1:(t1 - 1)
-      f2v!(t1, t2)
-    end
-    f2d!(t1, t1)
-    return cache.f_next
-  end
-
-  function f1t!()
-    t1 = length(state.t)
-    f1!(view(cache_v.f_next, 1, :), state.t, state.w[t1], t1)
-    return cache_v.f_next
-  end
-
-  cache.f_prev .= f2t!()
-  if !isempty(state.v)
-    cache_v.f_prev .= f1t!()
-  end
-
-  while timeloop!(state, cache, tmax, dtmax, dtini, atol, rtol, qmax, qmin, γ, kmax_vie, stop)
-    t1 = length(state.t)
-
-    # Extend the caches to accomodate the new time column
-    extend!(cache, state.t, f2v!)
-
-    # Predictor
-    u_next = predict!(cache, state.t)
-    foreach((u, u′) -> foreach(t2 -> u[t1, t2] = u′[t2], 1:t1), state.u, u_next.u)
-    if !isempty(state.v)
-      u_next = predict!(cache_v, state.t)
-      foreach((v, v′) -> v[t1] = v′[1], state.v, u_next.u)
-    end
-    foreach(t2 -> callback(state.t, state.w[t1], state.w[t2], t1, t2), 1:t1)
-
-    # Corrector
-    u_next = correct!(cache, f2t!)
-    foreach((u, u′) -> foreach(t2 -> u[t1, t2] = u′[t2], 1:t1), state.u, u_next.u)
-    if !isempty(state.v)
-      u_next = correct!(cache_v, f1t!)
-      foreach((v, v′) -> v[t1] = v′[1], state.v, u_next.u)
-    end
-    foreach(t2 -> callback(state.t, state.w[t1], state.w[t2], t1, t2), 1:t1)
-
-    # Calculate error and adjust order
-    adjust!(cache, cache_v, state.t, f2t!, f1t!, kmax, atol, rtol)
-  end # timeloop!
-  return (t=state.t, w=state.w)
+  problem = KBProblem(Tuple(u0), Tuple(v0), fv!, fd!, f1!, callback)
+  n = length(times)
+  # g[a][j] = Gₐ(t,tⱼ), d[a][1] = Gₐ(t,t), v[a][1] = vₐ(t).
+  u = (g=map(g -> [recursivecopy(g[n, j]) for j in eachindex(times)], problem.g),
+       d=map(g -> [recursivecopy(g[n, n])], problem.g),
+       v=map(v -> [recursivecopy(v[n])], problem.v))
+  (; step!, advance!, dt, w) = solver(problem, u, times; dtini, kwargs...)
+  timeloop!(step!, advance!, problem, times, tmax, dt; dtmax, qmax, qmin, γ, stop)
+  return (t=times, w=w)
 end
 
-# Controls the step size & resizes the Green functions if required
-function timeloop!(state, cache, tmax, dtmax, dtini, atol, rtol, qmax, qmin, γ, kmax_vie, stop)
-  if isone(length(state.t)) || state.start[1]
-    # Section II.4: Starting Step Size, Eq. (4.14)
-    dt = iszero(dtini) ? initial_step(cache.f_prev, cache.u_prev, atol, rtol) : dtini
-    state.start[1] = false
-  else
-    # Section II.4: Automatic Step Size Control, Eq. (4.13)
-    q = max(inv(qmax), min(inv(qmin), cache.error_k^(1 / (cache.k + 1)) / γ))
-    dt = min((state.t[end] - state.t[end - 1]) / q, dtmax)
-  end
+"""
+    problem(du, u, times, weights, i)
 
-  # Don't go over tmax
-  if last(state.t) + dt > tmax
-    dt = tmax - last(state.t)
-  end
+Store the candidate row `i`, run the auxiliary callback, then write the
+derivatives to `du`. Both `u` and `du` group fields by index `a`.
 
-  # Remove the last element of the time-grid / weights if last step failed
-  if cache.error_k > one(cache.error_k)
-    pop!(state.t)
-    pop!(state.w)    
-  end
+- `g[a][j]` holds field `a` at column `j` for `j in 1:i-1`. Include column `i`
+  to evaluate the vertical derivative at equal times.
+- `d[a][1]` holds the moving diagonal and supplies the value at `(i,i)`.
+- `v[a][1]` holds a one-time field.
 
-  # Reached the end of the integration
-  if iszero(dt) || stop(state.t)
-    # trim solution
-    foreach(u -> resize!(u, length(state.t)), state.u)
-    foreach(v -> resize!(v, length(state.t)), state.v)
-    return false
-  else
-    if length(state.t) == (last ∘ size ∘ last)(state.u)
-      l = length(state.t) + min(50, ceil(Int, (tmax - state.t[end]) / dt))
-      # resize solution
-      foreach(u -> resize!(u, l), state.u)
-      foreach(v -> resize!(v, l), state.v)
+The method supplies the trial history. `weights(i,j)` returns both weight vectors.
+"""
+struct KBProblem{G,V,Fv,Fd,F1,C}
+  g::G
+  v::V
+  fv!::Fv
+  fd!::Fd
+  f1!::F1
+  callback::C
+end
+
+function (problem::KBProblem)(out, u, times, weights, i)
+  # Block storage retains assigned arrays; history must not alias solver buffers.
+  for (g, row, diagonal) in zip(problem.g, u.g, u.d)
+    for j in 1:(i - 1)
+      g[i, j] = eltype(g) <: Number ? row[j] : recursivecopy(row[j])
     end
-    push!(state.t, last(state.t) + dt)
-    push!(state.w, update_weights(last(state.w), state.t, min(cache.k, kmax_vie)))
-    return true
+    g[i, i] = eltype(g) <: Number ? only(diagonal) : recursivecopy(only(diagonal))
   end
+  for (v, value) in zip(problem.v, u.v)
+    v[i] = eltype(v) <: Number ? only(value) : recursivecopy(only(value))
+  end
+  for j in 1:i
+    problem.callback(times, weights(i, j)..., i, j)
+  end
+  columns = isempty(out.g) ? 0 : length(first(out.g))
+  # Avoid task creation and synchronization when no parallel work is possible.
+  if Threads.nthreads() == 1
+    for j in 1:columns
+      problem.fv!(FieldSlice(out.g, j), times, weights(i, j)..., i, j)
+    end
+  else
+    Threads.@threads for j in 1:columns
+      problem.fv!(FieldSlice(out.g, j), times, weights(i, j)..., i, j)
+    end
+  end
+  problem.fd!(FieldSlice(out.d, 1), times, weights(i, i)..., i, i)
+  if !isempty(out.v)
+    problem.f1!(FieldSlice(out.v, 1), times, first(weights(i, i)), i)
+  end
+  return out
+end
+
+"""
+    timeloop!(step!, advance!, problem, times, tmax, dt; kwargs...)
+
+Manage storage, trial times, retries and step sizes. `step!()` sees one trial
+endpoint in `times` and returns `(accepted, error, power)`. The loop scales
+the step by `γ / error^(1/power)` within `qmin` and `qmax`. The method must
+commit or roll back its history and quadrature, remove intermediate stages
+and leave the accepted row in `problem`.
+
+The loop removes rejected endpoints. After acceptance, it calls `advance!()`
+to prepare the next column only if integration continues. For fixed steps,
+set `qmin=qmax=1` and return `nothing` for `error` and `power`. `dtmax` and
+the final time still limit the step.
+"""
+function timeloop!(step!, advance!, problem, times, tmax, dt;
+                   dtmax=Inf, qmax=5, qmin=1 // 5, γ=9 // 10, stop=(x...)->false)
+  running = last(times) != tmax && !stop(times)
+  while running
+    n = length(times)
+    t_limit = tmax
+    while true
+      dt = min(dt, dtmax, tmax - last(times))
+      t_next = min(tmax, oftype(last(times), last(times) + dt))
+      if t_next - last(times) > dtmax
+        t_next = prevfloat(t_next)
+      end
+      t_next = min(t_next, t_limit)
+      t_next > last(times) || error("Time step $dt cannot advance time from $(last(times)).")
+      for functions in (problem.g, problem.v), u in functions
+        if n == last(size(u))
+          # Fixed-size growth repeatedly copies the full two-time history.
+          # Grow geometrically, bounded by the estimated remaining steps.
+          growth = max(50, cld(n, 4))
+          l = n + ceil(Int, min(growth, (tmax - last(times)) / dt))
+          resize!(u, l)
+        end
+      end
+      push!(times, t_next)
+      accepted, E, p = step!()
+      # Section II.4: Automatic Step Size Control, Eq. (4.13)
+      q = qmin == qmax ? inv(qmax) : max(inv(qmax), min(inv(qmin), E^(1 / p) / γ))
+      dt = (times[end] - times[end - 1]) / q
+      if !accepted
+        t_limit = prevfloat(pop!(times))
+      end
+      running = last(times) != tmax && !stop(times)
+      (accepted || !running) && break
+    end
+    running && advance!()
+  end
+  foreach(u -> resize!(u, length(times)), problem.g)
+  foreach(v -> resize!(v, length(times)), problem.v)
+  return times
 end

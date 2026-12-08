@@ -1,5 +1,6 @@
 using KadanoffBaym
 using LinearAlgebra
+using SparseArrays
 using Test
 
 @testset verbose=true "KadanoffBaym.jl" begin
@@ -8,11 +9,20 @@ using Test
   end
 
   @testset "Solver" begin
+    include("quadrature.jl")
+    include("split.jl")
+    include("utils.jl")
+    include("vcabm.jl")
     include("kb.jl")
   end
 
   @testset "Langreth" begin
     include("langreth.jl")
+  end
+
+  @testset "Quantum examples" begin
+    include("examples.jl")
+    include("tmatrix.jl")
   end
 
   @testset "Wigner" begin

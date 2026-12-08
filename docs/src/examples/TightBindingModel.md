@@ -1,7 +1,7 @@
 # [Tight-Binding Model](@id TightBinding)
 
+An electron hops between neighboring sites with amplitude ``J``. The Hamiltonian is
 
-To get a feeling for how to use `KadanoffBaym.jl`, we begin by solving a simple example, the so-called tight-binding model:
 ```math
 
 \begin{align*}
@@ -9,21 +9,29 @@ To get a feeling for how to use `KadanoffBaym.jl`, we begin by solving a simple 
 \end{align*}
 
 ```
-where the ``\hat{c}_i^{\dagger},\, \hat{c}_i^{\phantom{\dagger}}`` are fermionic creation and annihilation operators. The model describes a bunch of electrons on a lattice that can hop to neighbouring sites via the coupling ``J``. The usual quantities of interest can be obtained from the so-called *lesser* and *greater* Green functions defined by
+
+Here ``\hat{c}_i^\dagger`` creates a fermion at site ``i`` and ``\hat{c}_i``
+annihilates one. The lesser and greater Green functions are
+
 ```math
 \begin{align*}
 	\left[\boldsymbol{G}^<(t, t')\right]_{ij} &= G^<_{ij}(t, t') = \phantom{-} i\left\langle{\hat{c}_j^{{\dagger}}(t')\hat{c}_i^{\phantom{\dagger}}(t)}\right\rangle, \\
 	\left[\boldsymbol{G}^>(t, t')\right]_{ij} &= G^>_{ij}(t, t') = -i\left\langle{\hat{c}_i^{\phantom{\dagger}}(t)\hat{c}_j^{{\dagger}}(t')}\right\rangle.
 \end{align*}
 ```
-The equations of motion for these Green functions in "vertical" and "diagonal" time have a simple form and can be written compactly as
+
+The first equation advances ``t`` at fixed ``t'``. The second advances both
+times along the diagonal ``t=t'``.
+
 ```math
 \begin{align*}
 	\partial_t \boldsymbol{G}^{\lessgtr}(t, t') &= -i\boldsymbol{H} \boldsymbol{G}^{\lessgtr}(t, t') \\
 	\partial_T \boldsymbol{G}^{\lessgtr}(T, 0)_W &= -i[\boldsymbol{H},\boldsymbol{G}^{\lessgtr}(T, 0)_W],
 \end{align*}
 ```
-where the square brackets denote the commutator, and the Hamiltonian matrix is given by
+
+where the brackets denote a commutator and the single-particle Hamiltonian is
+
 ```math
 \begin{align*}
 	\boldsymbol{H} &= 
@@ -35,13 +43,17 @@ where the square brackets denote the commutator, and the Hamiltonian matrix is g
 	\end{pmatrix}.
 \end{align*}
 ```
-Remember also that in Wigner coordinates, the "forward" time is defined by ``T = \frac{t+t'}{2}`` and ``\partial_T = \partial_t + \partial_{t'}``.
 
-First, we import `KadanoffBaym.jl` alongside Julia's linear-algebra package:
+In Wigner coordinates, ``T=(t+t')/2`` and ``\partial_T=\partial_t+\partial_{t'}``.
+
+## Initial conditions
+
 ```julia
 using KadanoffBaym, LinearAlgebra
 ```
-Then, we use the built-in data structure [`GreenFunction`](@ref) to define our lesser and greater Green functions
+
+Each [`GreenFunction`](@ref) stores one site matrix per pair of times.
+
 ```julia
 # Lattice size
 L = 10
@@ -51,7 +63,8 @@ GL = GreenFunction(zeros(ComplexF64, L, L, 1, 1), SkewHermitian)
 GG = GreenFunction(zeros(ComplexF64, L, L, 1, 1), SkewHermitian)
 ```
 
-As our initial condition, we put a single electron on lattice site one:
+Place one electron on the first site.
+
 ```julia
 # Initial occupation
 N_0 = 1.0
@@ -61,9 +74,11 @@ GL[1, 1, 1, 1] = 1.0im
 # Greater function follows from lesser by anti-commutation
 GG[1, 1] = -im * I(L) + GL[1, 1]
 ```
-Note how accessing [`GreenFunction`](@ref) with only *two* arguments gives the whole matrix at a given time, i.e. `GL[1, 1]` is equivalent to `GL[:, :, 1, 1]`.
 
-For illustration, we use a Hamiltonian matrix ``\boldsymbol{H}`` with unit hopping ``J=1`` defined as
+`GL[1, 1]` selects the whole initial matrix, equivalent to `GL[:, :, 1, 1]`.
+
+Use evenly spaced site energies and hopping ``J=-1``.
+
 ```julia
 # Spacing of energy levels
 ε = 5e-2
@@ -72,7 +87,10 @@ For illustration, we use a Hamiltonian matrix ``\boldsymbol{H}`` with unit hoppi
 H = SymTridiagonal([ε * (i-1) for i in 1:L], -ones(L))
 ```
 
-We define the equation of motion in the "vertical" time ``t`` as
+## Time evolution
+
+`fv!` differentiates with respect to the first time, holding the second fixed.
+
 ```julia
 # Right-hand side for the "vertical" evolution
 function fv!(out, times, h1, h2, t1, t2)
@@ -80,7 +98,10 @@ function fv!(out, times, h1, h2, t1, t2)
     out[2] = -im * H * GG[t1, t2]
 end
 ```
-Finally, the the equation of motion in the "diagonal" time ``T`` follows by subtracting its own adjoint from the vertical equation:
+
+At equal times, `fd!` subtracts the adjoint of the vertical derivative
+to obtain the diagonal derivative.
+
 ```julia
 # Right-hand side for the "diagonal" evolution
 function fd!(out, times, h1, h2, t1, t2)
@@ -89,14 +110,15 @@ function fd!(out, times, h1, h2, t1, t2)
   out[2] -= adjoint(out[2])
 end
 ```
-Note that the unused arguments `times, h1, h2` are indeed only necessary when solving *interacting* systems (i.e. systems with integrals in their equations of motion). All that remains to be done is give our definitions to [`kbsolve!`](@ref):
+
+There are no memory integrals here, so both callbacks ignore the
+quadrature weights `h1` and `h2` supplied by [`kbsolve!`](@ref).
+
 ```julia
 # Call the solver
 @time sol = kbsolve!(fv!, fd!, [GL, GG], (0.0, 20.0); atol=1e-8, rtol=1e-6)
 ```
-When we `plot(sol.t, mapreduce(permutedims, vcat, [imag(diag(GL[t, t])) for t in eachindex(sol.t)]))`, we obtain
 
-![Time-dependent occupations numbers of a ten-site tight-binding model](../assets/TightBinding.png)
+The site occupations at `sol.t[t]` are `imag(diag(GL[t, t]))`.
 
-
-
+![Site occupations over time on a ten-site chain](../assets/TightBinding.png)
