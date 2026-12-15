@@ -174,21 +174,25 @@ with `h2`. Both use `mul!` to accumulate weighted matrix products.
 
 ```julia
 # Auxiliary integrator for the first type of integral
-function integrate1(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t1)
+@views function integrate1(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t1)
     retval = zero(A[t1, t1])
+    tmp = similar(retval)
 
     @inbounds for k in 1:tmax
-        @views LinearAlgebra.mul!(retval, A.data[:, :, t1, k] - B.data[:, :, t1, k], C.data[:, :, k, t2], hs[k], 1.0)
+        tmp .= A[t1, k] .- B[t1, k]
+        LinearAlgebra.mul!(retval, tmp, C[k, t2], hs[k], 1.0)
     end
     return retval
 end
 
 # Auxiliary integrator for the second type of integral
-function integrate2(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t2)
+@views function integrate2(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t2)
     retval = zero(A[t1, t1])
+    tmp = similar(retval)
 
     @inbounds for k in 1:tmax
-        @views LinearAlgebra.mul!(retval, A.data[:, :, t1, k], B.data[:, :, k, t2] - C.data[:, :, k, t2], hs[k], 1.0)
+        tmp .= B[k, t2] .- C[k, t2]
+        LinearAlgebra.mul!(retval, A[t1, k], tmp, hs[k], 1.0)
     end
     return retval
 end
