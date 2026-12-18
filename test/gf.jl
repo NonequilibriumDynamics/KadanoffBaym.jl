@@ -551,6 +551,64 @@ end
   @test g.data[:, N] == b
 end
 
+@testset "Time-indexed views preserve symmetry and dispatch to mul!" begin
+  G = GreenFunction(zeros(ComplexF64, 16, 16, 3, 3), SkewHermitian)
+  M = randn(ComplexF64, 16, 16)
+  G[3, 1] = M
+
+  v = @views G[3, 1]
+  @test v isa SubArray{ComplexF64, 2, typeof(G)}
+  @test v == M
+  @test view(G, 3, 1) == M
+  @test view(G, CartesianIndex(3, 1)) == M
+  @test view(G, 3, 1:2) == G.data[:, :, 3, 1:2]
+  @test (@views G[1, 2, 3, 1]) === G.data[1, 2, 3, 1]
+  @test_throws ErrorException view(G, 1)
+
+  # Mutating a time-indexed view still mirrors its partner.
+  v .*= 2
+  @test G[3, 1] == 2M
+  @test G[1, 3] == -adjoint(2M)
+  v[1, 2] = 5 + 7im
+  @test G[2, 1, 1, 3] == -conj(5 + 7im)
+
+  # Self-aliasing broadcast through views snapshots before mutating.
+  before = copy(G.data)
+  @views G[1, 2] .= G[2, 1]
+  @test G[1, 2] == before[:, :, 2, 1]
+  @test G[2, 1] == -adjoint(before[:, :, 2, 1])
+
+  # 2D two-time and 1D/3D OnePoint views vs scalars.
+  G2 = GreenFunction(ComplexF64[-im 1+2im; -1+2im -3im], SkewHermitian)
+  @test (@views G2[2, 1]) === G2.data[2, 1]
+  P3 = GreenFunction(reshape(ComplexF64.(1:12), 2, 2, 3), OnePoint)
+  @test (@views P3[2]) isa SubArray{ComplexF64, 2, typeof(P3)}
+  @test (@views P3[2]) == P3.data[:, :, 2]
+  @test (@views P3[1, 2, 3]) === P3.data[1, 2, 3]
+  P1 = GreenFunction(ComplexF64[1, 2, 3], OnePoint)
+  @test (@views P1[2]) === P1.data[2]
+
+  # Read-only mul! matches dense products and avoids allocating; destination views still mirror.
+  A = randn(ComplexF64, 16, 16)
+  C1 = zeros(ComplexF64, 16, 16)
+  C2 = zeros(ComplexF64, 16, 16)
+  C3 = zeros(ComplexF64, 16, 16)
+  @views mul!(C1, adjoint(A), G[3, 1], 2.0, 1.0)
+  @test C1 ≈ 2.0 * adjoint(A) * G[3, 1]
+  @views mul!(C2, adjoint(G[3, 1]), A, -2.0, 1.0)
+  @test C2 ≈ -2.0 * adjoint(G[3, 1]) * A
+  @views mul!(C3, G[3, 1], transpose(G[1, 3]), 1.5, 0.0)
+  @test C3 ≈ 1.5 * G[3, 1] * transpose(G[1, 3])
+
+  mul_step!(out, X, gf) = @views mul!(out, adjoint(X), gf[3, 1], 2.0, 1.0)
+  mul_step!(C1, A, G)
+  @test (@allocated mul_step!(C1, A, G)) < sizeof(M)
+
+  @views mul!(G[3, 1], A, M)
+  @test G[3, 1] ≈ A * M
+  @test G[1, 3] ≈ -adjoint(A * M)
+end
+
 @testset "No method ambiguities" begin
   @test isempty(Test.detect_ambiguities(KadanoffBaym))
 end

@@ -110,12 +110,12 @@ data = FermiHubbardData2B(GL_u=GL_u, GG_u=GG_u, GL_d=GL_d, GG_d=GG_d)
 The model stores the hopping matrix and the interaction strength.
 
 ```julia
-Base.@kwdef struct FermiHubbardModel{T}
+Base.@kwdef struct FermiHubbardModel{T,M}
     # interaction strength
     U::T
 
     # 8-site 3D cubic lattice
-    h = begin
+    h::M = begin
         h = BlockArray{ComplexF64}(undef_blocks, [4, 4], [4, 4])
         diag_block = [0 -1 0 -1; -1 0 -1 0; 0 -1 0 -1; -1 0 -1 0]
         setblock!(h, diag_block, 1, 1)
@@ -126,8 +126,8 @@ Base.@kwdef struct FermiHubbardModel{T}
         h |> Array
     end
 
-    H_u = h
-    H_d = h
+    H_u::M = h
+    H_d::M = h
 end
 
 # Relatively small interaction parameter
@@ -144,7 +144,7 @@ It ignores the quadrature weights because these expressions have no time integra
 
 ```julia
 # Callback function for the self-energies
-function second_Born!(model, data, times, _, _, t, t′)
+@views function second_Born!(model, data, times, _, _, t, t′)
     # Unpack data and model
     (; GL_u, GG_u, GL_d, GG_d, ΣL_u, ΣG_u, ΣL_d, ΣG_d) = data
     (; U) = model
@@ -160,11 +160,11 @@ function second_Born!(model, data, times, _, _, t, t′)
     U_tt′ = U(times[t]) * U(times[t′])
     
     # Define the self-energies
-    ΣL_u[t, t′] = U_tt′ .* GL_u[t, t′] .* GL_d[t, t′] .* transpose(GG_d[t′, t])
-    ΣL_d[t, t′] = U_tt′ .* GL_u[t, t′] .* GL_d[t, t′] .* transpose(GG_u[t′, t])
+    ΣL_u[t, t′] .= U_tt′ .* GL_u[t, t′] .* GL_d[t, t′] .* transpose(GG_d[t′, t])
+    ΣL_d[t, t′] .= U_tt′ .* GL_u[t, t′] .* GL_d[t, t′] .* transpose(GG_u[t′, t])
     
-    ΣG_u[t, t′] = U_tt′ .* GG_u[t, t′] .* GG_d[t, t′] .* transpose(GL_d[t′, t])
-    ΣG_d[t, t′] = U_tt′ .* GG_u[t, t′] .* GG_d[t, t′] .* transpose(GL_u[t′, t])
+    ΣG_u[t, t′] .= U_tt′ .* GG_u[t, t′] .* GG_d[t, t′] .* transpose(GL_d[t′, t])
+    ΣG_d[t, t′] .= U_tt′ .* GG_u[t, t′] .* GG_d[t, t′] .* transpose(GL_u[t′, t])
 end
 ```
 
@@ -174,21 +174,25 @@ with `h2`. Both use `mul!` to accumulate weighted matrix products.
 
 ```julia
 # Auxiliary integrator for the first type of integral
-function integrate1(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t1)
+@views function integrate1(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t1)
     retval = zero(A[t1, t1])
+    tmp = similar(retval)
 
     @inbounds for k in 1:tmax
-        @views LinearAlgebra.mul!(retval, A.data[:, :, t1, k] - B.data[:, :, t1, k], C.data[:, :, k, t2], hs[k], 1.0)
+        tmp .= A[t1, k] .- B[t1, k]
+        LinearAlgebra.mul!(retval, tmp, C[k, t2], hs[k], 1.0)
     end
     return retval
 end
 
 # Auxiliary integrator for the second type of integral
-function integrate2(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t2)
+@views function integrate2(hs::AbstractVector, t1, t2, A::GreenFunction, B::GreenFunction, C::GreenFunction; tmax=t2)
     retval = zero(A[t1, t1])
+    tmp = similar(retval)
 
     @inbounds for k in 1:tmax
-        @views LinearAlgebra.mul!(retval, A.data[:, :, t1, k], B.data[:, :, k, t2] - C.data[:, :, k, t2], hs[k], 1.0)
+        tmp .= B[k, t2] .- C[k, t2]
+        LinearAlgebra.mul!(retval, A[t1, k], tmp, hs[k], 1.0)
     end
     return retval
 end
@@ -200,7 +204,7 @@ end
 
 ```julia
 # Right-hand side for the "vertical" evolution
-function fv!(model, data, out, times, h1, h2, t, t′)
+@views function fv!(model, data, out, times, h1, h2, t, t′)
     # Unpack data and model
     (; GL_u, GG_u, GL_d, GG_d, ΣL_u, ΣG_u, ΣL_d, ΣG_d) = data
     (; H_u, H_d, U) = model
@@ -216,20 +220,20 @@ function fv!(model, data, out, times, h1, h2, t, t′)
     ΣHF_d = -im * U_t * Diagonal(GL_u[t, t])
     
     # Equations of motion
-    out[1] = -1.0im * ((H_u + ΣHF_u) * GL_u[t, t′] +
-            ∫dt1(ΣG_u, ΣL_u, GL_u) + ∫dt2(ΣL_u, GL_u, GG_u)
+    out[1] .= -1.0im .* ((H_u + ΣHF_u) * GL_u[t, t′] .+
+            ∫dt1(ΣG_u, ΣL_u, GL_u) .+ ∫dt2(ΣL_u, GL_u, GG_u)
         )
 
-    out[2] = -1.0im * ((H_u + ΣHF_u) * GG_u[t, t′] +
-            ∫dt1(ΣG_u, ΣL_u, GG_u) + ∫dt2(ΣG_u, GL_u, GG_u)
+    out[2] .= -1.0im .* ((H_u + ΣHF_u) * GG_u[t, t′] .+
+            ∫dt1(ΣG_u, ΣL_u, GG_u) .+ ∫dt2(ΣG_u, GL_u, GG_u)
         )
 
-    out[3] = -1.0im * ((H_d + ΣHF_d) * GL_d[t, t′] +
-            ∫dt1(ΣG_d, ΣL_d, GL_d) + ∫dt2(ΣL_d, GL_d, GG_d)
+    out[3] .= -1.0im .* ((H_d + ΣHF_d) * GL_d[t, t′] .+
+            ∫dt1(ΣG_d, ΣL_d, GL_d) .+ ∫dt2(ΣL_d, GL_d, GG_d)
         )
 
-    out[4] = -1.0im * ((H_d + ΣHF_d) * GG_d[t, t′] +
-            ∫dt1(ΣG_d, ΣL_d, GG_d) + ∫dt2(ΣG_d, GL_d, GG_d)
+    out[4] .= -1.0im .* ((H_d + ΣHF_d) * GG_d[t, t′] .+
+            ∫dt1(ΣG_d, ΣL_d, GG_d) .+ ∫dt2(ΣG_d, GL_d, GG_d)
         )  
     
     return out
