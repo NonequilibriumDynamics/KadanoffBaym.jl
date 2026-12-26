@@ -79,6 +79,9 @@ const _GF{U,N} = GreenFunction{T,N,A,U} where {T,A}
 const _BuiltinGF = _GF{<:Union{_Transposing,OnePoint}}
 const _ElementwiseGF{N} = _GF{<:ElementwiseSymmetry,N}
 const _MirroredView = SubArray{<:Any,<:Any,<:_ElementwiseGF}
+const _StridedGFView = SubArray{<:Any,2,<:GreenFunction{<:Any,<:Any,<:StridedArray}}
+const _GFReadMat = Union{_StridedGFView,Adjoint{<:Any,<:_StridedGFView},Transpose{<:Any,<:_StridedGFView}}
+const _StridedMat = Union{StridedMatrix,Adjoint{<:Any,<:StridedMatrix},Transpose{<:Any,<:StridedMatrix}}
 
 function GreenFunction(data::AbstractArray{T,N}, U::Type{<:AbstractSymmetry}) where {T,N}
   if U <: _Transposing
@@ -101,6 +104,10 @@ _time_ndims(G) = G isa _GF{OnePoint} ? 1 : 2
   return (ntuple(_ -> Colon(), Val(ndims(G) - n))..., I...)
 end
 @propagate_inbounds Base.getindex(G::GreenFunction, I...) = G.data[_indices(G, I)...]
+@propagate_inbounds Base.view(G::GreenFunction, i, I...) =
+  invoke(Base.view, Tuple{AbstractArray,Vararg{Any}}, G, _indices(G, (i, I...))...)
+@propagate_inbounds Base.maybeview(G::GreenFunction, i::Union{Number,Base.AbstractCartesianIndex}, I::Union{Number,Base.AbstractCartesianIndex}...) =
+  length(Base.index_ndims(i, I...)) < ndims(G) ? view(G, i, I...) : G.data[i, I...]
 @propagate_inbounds Base.dotview(G::Union{_ElementwiseGF,_GF{OnePoint}}, I...) =
   @views G[_indices(G, I)...]
 
@@ -184,6 +191,18 @@ Base.:*(G::_BuiltinGF, a::Number) = _scaled(G, a, G.data * a)
 Base.:*(a::Number, G::_BuiltinGF) = _scaled(G, a, a * G.data)
 Base.:/(G::_BuiltinGF, a::Number) = _scaled(G, a, G.data / a)
 Base.:\(a::Number, G::_BuiltinGF) = _scaled(G, a, a \ G.data)
+
+# Unwrap read-only strided views so mul! can dispatch to BLAS.
+@inline _dataview(v::_StridedGFView) = view(parent(v).data, parentindices(v)...)
+@inline _dataview(v::Adjoint{<:Any,<:_StridedGFView}) = adjoint(_dataview(parent(v)))
+@inline _dataview(v::Transpose{<:Any,<:_StridedGFView}) = transpose(_dataview(parent(v)))
+
+LinearAlgebra.mul!(C::StridedMatrix, A::_GFReadMat, B::_StridedMat, α::Number, β::Number) =
+  mul!(C, _dataview(A), B, α, β)
+LinearAlgebra.mul!(C::StridedMatrix, A::_StridedMat, B::_GFReadMat, α::Number, β::Number) =
+  mul!(C, A, _dataview(B), α, β)
+LinearAlgebra.mul!(C::StridedMatrix, A::_GFReadMat, B::_GFReadMat, α::Number, β::Number) =
+  mul!(C, _dataview(A), _dataview(B), α, β)
 
 function Base.resize!(G::GreenFunction, t::Int)
   d = ndims(G) - _time_ndims(G) + 1  # First time axis

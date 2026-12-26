@@ -91,7 +91,7 @@ Replace `second_Born!` with `T_matrix!`.
 
 ```julia
 # Callback function for the self-energies
-function T_matrix!(model, data, times, h1, h2, t, t′)
+@views function T_matrix!(model, data, times, h1, h2, t, t′)
     (; GL_u, GG_u, GL_d, GG_d, TL, TG, ΣL_u, ΣG_u, ΣL_d, ΣG_d, ΦL, ΦG) = data
     (; U) = model
 
@@ -108,8 +108,8 @@ function T_matrix!(model, data, times, h1, h2, t, t′)
 
     if t′ == 1
         for s in 1:t
-            ΦL[t, s] = -1.0im .* GL_u[t, s] .* GL_d[t, s]
-            ΦG[t, s] = -1.0im .* GG_u[t, s] .* GG_d[t, s]
+            ΦL[t, s] .= -1.0im .* GL_u[t, s] .* GL_d[t, s]
+            ΦG[t, s] .= -1.0im .* GG_u[t, s] .* GG_d[t, s]
         end
     end
 
