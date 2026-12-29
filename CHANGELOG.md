@@ -1,11 +1,66 @@
 # Changelog
 
-## Unreleased
+## v2.0.0 (unreleased)
+
+> Solutions agree with v1.5.1 within the tolerances but are given at other times.
+
+### Compatibility
+- `fv!` is only called for `t1 >= t2`. At `t1 == t2`, it must be the limit from `t1 > t2`
+- The rhs functions are also called with slightly different weights. They must not update
+  other functions (use `callback`) nor divide by the weights
+- The elements of `out` are initially zero and must keep their shape
+- The solver scales error estimates component by component. Noise in the kernels
+  should be smaller than the tolerances
+- At the same tolerances, solutions are more accurate and usually need more time-steps. For the
+  accuracy of v1.5.1 with about as many time-steps, use tolerances that are 10 times larger or more
+- `callback` is also called at the initial time, where the weights are zero
+- Sums with the weights across a cusp or a jump at the diagonal, e.g. of a retarded function, now lead to
+  very small time-steps, since the solver sees their error. Use `integrate` for them
+- Removed the keyword `kmax_vie`. The Volterra integrals have the same order as the time-step
+- Changed the defaults of `γ` (`9 // 10` -> `5 // 8`) and `qmax` (`5` -> `2`)
+- The time-grid `ts` and the returned `t` are `AbstractVector`s. Use `collect(t)` if you need a `Vector`
+- Operations that do not preserve the symmetry, e.g. `im * g` for `SkewHermitian`,
+  return an ordinary array
+- Removed the unexported `SkewHermitianArray`
 
 ### Bug fixes
+- Fixed the orders and the error estimates of the Adams method, which now include 1-point
+  functions
+- Fixed the interpolants of new time columns, which used `fv!` at `t1 < t2`
+- Fixed the Volterra weights after a restart, which used the trapezoidal rule
 - `g[i, t] = v` on a `OnePoint` `GreenFunction` no longer throws a method
   ambiguity error between the generic two-time `setindex!` and the `OnePoint`
-  one. Added a test that the package has no method ambiguities
+  one. Added a test that the package has no method ambiguities (#38)
+- Fixed `copy`, `resize!`, sums, broadcasts and the display of `GreenFunction`s
+- Fixed `conv` for functions that do not commute
+- Fixed `wigner_transform` at the largest relative times for an odd number of points
+- Fixed the sign of the Hartree term and the time-dependent interaction in the
+  Fermi-Hubbard examples
+- Fixed the response identity of the stochastic processes, which is a limit (#41)
+
+### Solver
+- Rewrote the Adams method, which integrates all functions as a single vector
+- The error of the Volterra integrals also controls the time-steps
+- The Volterra weights are also stable if the time-steps change a lot
+- Added `integrate` for the integrals of the right-hand sides, also if they have a cusp or a jump at
+  the diagonal
+- After a sudden jump in time, e.g. a quench, the solver starts again at the lowest order and does not
+  interpolate across the jump
+- The returned `t` also contains the weights, with which a calculation can be continued
+- If the time-steps become too small, `kbsolve!` warns and returns the solution until then
+- Added the keyword `retire` and `CompressedGreenFunction` for long evolutions
+
+### Green functions
+- Elements, views and broadcasts can be assigned, e.g. `g[k, l, i, j] = a` or
+  `g[i, 1:i] .*= 2`, and also change the symmetric part (#39)
+- Added the symmetry `Retarded` for functions that are zero at `t < t'` (#39)
+- `@views g[i, j]` does not copy the data. The Fermi-Hubbard examples use it (#42)
+
+### Other
+- `wigner_transform` interpolates if `ts` is not equidistant, also to other times `Ts`
+- `conv` also accepts the weights returned by `kbsolve!`
+- Removed the dependencies on `RecursiveArrayTools.jl` and `SpecialMatrices.jl`
+- The example pages of the documentation are generated from the notebooks, which now contain their figures
 
 ## v1.5.1 (2026-11-12)
 
