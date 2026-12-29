@@ -1,12 +1,13 @@
-abstract type AbstractTimeOrderedGreenFunction end
-
 """
-    TimeOrderedGreenFunction(L, G)
+    TimeOrderedGreenFunction(L::AbstractMatrix, G::AbstractMatrix)
 
-Pair lesser (`L`) and greater (`G`) components on one time grid.
-Entries may be scalars or matrices with no assumed time-exchange symmetry.
+A simple time-ordered Green function structure for a hassle-free computation of the Langreth rules.
+
+# Parameters
+  - `L::AbstractMatrix`: The *lesser* component
+  - `G::AbstractMatrix`: The *greater* component
 """
-struct TimeOrderedGreenFunction{T} <: AbstractTimeOrderedGreenFunction
+struct TimeOrderedGreenFunction{T}
   L::T   # Lesser
   G::T   # Greater
 end
@@ -15,50 +16,53 @@ Base.:*(a::Number, g::TimeOrderedGreenFunction) = TimeOrderedGreenFunction(a * l
 Base.:+(g1::TimeOrderedGreenFunction, g2::TimeOrderedGreenFunction) = TimeOrderedGreenFunction(lesser(g1) + lesser(g2), greater(g1) + greater(g2))
 
 """
-    conv(L, R, ws::UpperTriangular)
+    conv(L::TimeOrderedGreenFunction, R::TimeOrderedGreenFunction, ws)
 
-Compute the Langreth convolution
-``C^{\\lessgtr}=L^R*R^{\\lessgtr}+L^{\\lessgtr}*R^A``
-on a shared grid. `ws[k,i]` weights sample `k` in the integral up to time `i`.
-Matrix products follow the order shown.
+Calculates a time-convolution between time-ordered Green functions through the Langreth rules
+
+``C^≷ = L^R R^≷ + L^≷ R^A``
+
+# Parameters
+  - `L::TimeOrderedGreenFunction`: The left time-ordered Green function
+  - `R::TimeOrderedGreenFunction`: The right time-ordered Green function
+  - `ws`: The weights returned by [`kbsolve!`](@ref), or an `UpperTriangular` matrix with them as columns
 """
-function conv(L::AbstractTimeOrderedGreenFunction, R::AbstractTimeOrderedGreenFunction, ws::UpperTriangular)
-  Lᴿ, Rᴬ = retarded(L), advanced(R)
-  # Structured array operations require scalar zero/one units, absent for matrix blocks.
-  Lᴿ = eltype(Lᴿ) <: AbstractMatrix ? Matrix(Lᴿ) : Lᴿ
-  Rᴬ = eltype(Rᴬ) <: AbstractMatrix ? Matrix(Rᴬ) : Rᴬ
-  Lᴿ = Lᴿ .* transpose(ws)
-  Rᴬ = ws .* Rᴬ
-  return TimeOrderedGreenFunction(
-    Lᴿ * lesser(R) + lesser(L) * Rᴬ,
-    Lᴿ * greater(R) + greater(L) * Rᴬ,
-  )
+function conv(L::TimeOrderedGreenFunction, R::TimeOrderedGreenFunction, ws::UpperTriangular)
+  if !(axes(lesser(L)) == axes(greater(L)) == axes(lesser(R)) == axes(greater(R)) == axes(ws))
+    throw(DimensionMismatch("The Green functions and the weights must have the same times"))
+  end
+  Lᴿ, Rᴬ = retarded(L) .* transpose(ws), ws .* advanced(R)
+  if !(eltype(Lᴿ) <: Number)
+    Lᴿ, Rᴬ = Matrix(Lᴿ), Matrix(Rᴬ) # Triangular products are only defined for numbers
+  end
+  return TimeOrderedGreenFunction(Lᴿ * lesser(R) + lesser(L) * Rᴬ, Lᴿ * greater(R) + greater(L) * Rᴬ)
 end
+conv(L, R, ws::Vector) = conv(L, R, UpperTriangular([get(w, i, zero(eltype(w))) for i in eachindex(ws), w in ws]))
 
 """
-    greater(g)
+    greater(g::TimeOrderedGreenFunction)
 
-Return the greater component ``G^>(t,t')``.
+Extract the *greater* Keldysh component ``G^>(t,t')``.
 """
 greater(g::TimeOrderedGreenFunction) = g.G
 
 """
-    lesser(g)
+    lesser(g::TimeOrderedGreenFunction)
 
-Return the lesser component ``G^<(t,t')``.
+Extract the *lesser* Keldysh component ``G^<(t,t')``.
 """
 lesser(g::TimeOrderedGreenFunction) = g.L
 
 """
-    advanced(g)
+    advanced(g::TimeOrderedGreenFunction)
 
-Return the upper triangle of ``G^< - G^>``, including the diagonal.
+Compute the *advanced* Green function ``G^A = G^< - G^>`` for ``t ≤ t'``.
 """
 advanced(g::TimeOrderedGreenFunction) = UpperTriangular(lesser(g) - greater(g))
 
 """
-    retarded(g)
+    retarded(g::TimeOrderedGreenFunction)
 
-Return the lower triangle of ``G^> - G^<``, including the diagonal.
+Compute the *retarded* Green function ``G^R = G^> - G^<`` for ``t ≥ t'``.
 """
 retarded(g::TimeOrderedGreenFunction) = LowerTriangular(greater(g) - lesser(g))
