@@ -2,13 +2,9 @@
   H = ComplexF64[0.3 0.4; 0.4 -0.3]
   G0 = ComplexF64[-im 0; 0 -2im]
   solutions = []
-  for storage in (:dense, :blocks, :packed), inplace in (false, true)
-    G = if storage == :packed
-      KadanoffBaym.SkewHermitianArray(copy(G0))
-    else
-      data = storage == :blocks ? reshape([copy(G0)], 1, 1) : reshape(copy(G0), 2, 2, 1, 1)
-      GreenFunction(data, SkewHermitian)
-    end
+  for storage in (:dense, :blocks), inplace in (false, true)
+    data = storage == :blocks ? reshape([copy(G0)], 1, 1) : reshape(copy(G0), 2, 2, 1, 1)
+    G = GreenFunction(data, SkewHermitian)
     function fv!(out, ts, w1, w2, t1, t2)
       F = -im * H * G[t1, t2]
       if inplace

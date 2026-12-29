@@ -6,7 +6,7 @@ using AbstractFFTs
 include("utils.jl")
 
 include("gf.jl")
-export GreenFunction, Symmetrical, SkewHermitian, OnePoint
+export GreenFunction, Symmetrical, SkewHermitian, Retarded, OnePoint
 
 include("quadrature.jl")
 include("vcabm.jl")

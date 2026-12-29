@@ -1,6 +1,7 @@
 using KadanoffBaym
 using LinearAlgebra
 using SparseArrays
+using StaticArrays
 using Test
 
 @testset verbose=true "KadanoffBaym.jl" begin
