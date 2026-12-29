@@ -486,12 +486,14 @@ end
 end
 
 @testset "Relative tolerance only" begin
-  G, zero = GreenFunction(ones(1, 1), Symmetrical), GreenFunction(zeros(1, 1), Symmetrical)
-  fv!(out, ts, w1, w2, i, j) = (out[1] = -0.3G[i, j]; out[2] = -0.3zero[i, j])
-  fd!(out, ts, w1, w2, i, j) = (out[1] = -0.6G[i, j]; out[2] = -0.6zero[i, j])
-  ts = kbsolve!(fv!, fd!, [G, zero], (0.0, 20.0); atol=0, rtol=1e-6).t
-  @test all(isapprox(G[i, j], exp(-0.3 * (t + s)); rtol=2e-6) for (i, t) in pairs(ts), (j, s) in pairs(ts))
-  @test iszero(zero)
+  for retire in (0, 0.01)
+    G, zero = GreenFunction(ones(1, 1), Symmetrical), GreenFunction(zeros(1, 1), Symmetrical)
+    fv!(out, ts, w1, w2, i, j) = (out[1] = -0.3G[i, j]; out[2] = -0.3zero[i, j])
+    fd!(out, ts, w1, w2, i, j) = (out[1] = -0.6G[i, j]; out[2] = -0.6zero[i, j])
+    ts = kbsolve!(fv!, fd!, [G, zero], (0.0, 20.0); atol=0, rtol=1e-6, retire).t
+    @test all(isapprox(G[i, j], exp(-0.3 * (t + s)); rtol=2e-6) for (i, t) in pairs(ts), (j, s) in pairs(ts))
+    @test iszero(zero)
+  end
 end
 
 @testset "Resizing" begin

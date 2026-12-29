@@ -47,6 +47,8 @@ where `w[i]` integrates from `t[1]` to `t[i]`.
   - `γ::Real`: Safety factor for the calculated time-step such that it is 
     accepted with a higher probability (default 5/8)
   - `kmax::Integer`: Maximum order of the adaptive Adams method and of the Volterra integrals (default 12)
+  - `retire::Real`: If not zero, only integrates the time columns that are linearly independent
+    up to `retire` times the tolerances, e.g. `0.01`. See [Long evolutions](@ref)
 
 # Notes
   - Due to high memory and computation costs, `kbsolve!` mutates the initial condition `u0` 
@@ -64,7 +66,7 @@ where `w[i]` integrates from `t[1]` to `t[i]`.
 function kbsolve!(fv!, fd!, u0::Vector{<:AbstractGreenFunction}, (t0, tmax)::Tuple{Union{Real, AbstractVector{<:Real}}, Real};
                   f1! =nothing, v0::Vector=[],
                   callback=(x...)->nothing, stop=(x...)->false,
-                  atol=1e-8, rtol=1e-6, dtini=0.0, dtmax=Inf, qmax=2, qmin=1 // 5, γ=5 // 8, kmax=12)
+                  atol=1e-8, rtol=1e-6, dtini=0.0, dtmax=Inf, qmax=2, qmin=1 // 5, γ=5 // 8, kmax=12, retire=0)
 
   # Support for an initial time-grid
   T = float(promote_type(eltype(t0), typeof(tmax)))
@@ -77,12 +79,13 @@ function kbsolve!(fv!, fd!, u0::Vector{<:AbstractGreenFunction}, (t0, tmax)::Tup
 
   # Holds the information necessary to integrate
   l = length(t0)
+  foreach(u -> reactivate!(u, l), u0)
   u, m = blocks(u0, 0, l, l)
   v, n = blocks(v0, m, l)
   u_next = [components(u, l, l); components(v, l); mapreduce(t2 -> components(u, l, t2), vcat, 1:l)]
 
   # Only a plain vector needs its history rebuilt. Order six keeps uniform-grid weights positive.
-  cache = VCABMCache(TimeGrid(t0, min(kmax, 6)), u_next, n, m)
+  cache = VCABMCache(TimeGrid(t0, min(kmax, 6)), u_next, n, m, ColumnCache(u, kmax + 1))
 
   # The rhs is reshaped into a univariate problem
   function f2t!(ts, t2s, f=similar(cache.u_next))
@@ -117,7 +120,7 @@ function kbsolve!(fv!, fd!, u0::Vector{<:AbstractGreenFunction}, (t0, tmax)::Tup
     u2t!(predict!(cache))
 
     # Corrector, error and order control
-    adjust!(cache, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ)
+    adjust!(cache, u, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ, retire)
   end # timeloop!
   return (t=cache.t_prev, w=cache.t_prev.w)
 end

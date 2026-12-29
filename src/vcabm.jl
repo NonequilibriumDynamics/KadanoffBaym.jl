@@ -1,5 +1,5 @@
 # Variable-order Adams method for the vector `u = [G(t1,t1); v(t1); G(t1,1); …; G(t1,t1)]`: Section III.5
-mutable struct VCABMCache{T,U}
+mutable struct VCABMCache{T,U,C}
   t_prev::TimeGrid{T}
   t_next::TimeGrid{T}
 
@@ -10,35 +10,36 @@ mutable struct VCABMCache{T,U}
 
   n::Int                      # Length of `[G(t1,t1); v(t1)]`
   m::Int                      # Length of a time column
+  cols::ColumnCache{C}
 
   k::Int
   dt::T
 
-  function VCABMCache(ts::TimeGrid{T}, u::Vector{U}, n, m) where {T,U}
-    return new{T,U}(ts, ts, [u; u[1:m]], u, [], n, m, 1, zero(T))
+  function VCABMCache(ts::TimeGrid{T}, u::Vector{U}, n, m, cols::ColumnCache{C}) where {T,U,C}
+    return new{T,U,C}(ts, ts, [u; u[1:m]], u, [], n, m, cols, 1, zero(T))
   end
 end
 
 column(t2, (; n, m)) = (n + m * (t2 - 1) + 1):(n + m * t2)
-integrated((; t_next, m)) = m > 0 ? collect(1:length(t_next)) : Int[]
+columns(u, (; n, m)) = reshape(view(u, (n + 1):length(u)), m, :)
 
 # Explicit Adams: Section III.5 Eq. (5.5)
 function predict!(cache::VCABMCache)
   (; t_next, u_prev, f_prev, k) = cache
-  cache.u_next = u_prev + adams(f_prev[1:k], t_next, length(t_next) - 1, cache)
+  cache.u_next = combine!(u_prev + adams(f_prev[1:k], t_next, length(t_next) - 1, cache), cache)
   return cache.u_next
 end
 
 # Implicit Adams: Section III.5 Eq (5.7)
 function correct!(cache::VCABMCache, f2t!)
   (; t_next, u_prev, f_prev, k) = cache
-  f = [[f2t!(t_next, integrated(cache))]; f_prev]
+  f = [[combine!(f2t!(t_next, integrated(cache)), cache)]; f_prev]
   Δu = [adams(f[1:q], t_next, length(t_next), cache) for q in max(k - 1, 1):min(k + 2, length(f))]
-  cache.u_next = u_prev + Δu[min(k, 2) + 1]
+  cache.u_next = combine!(u_prev + Δu[min(k, 2) + 1], cache)
   return Δu, first(f)
 end
 
-function adjust!(cache::VCABMCache, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ)
+function adjust!(cache::VCABMCache, u, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ, retire)
   Δu, f_next = correct!(cache, f2t!)
   (; t_next, u_prev, u_next, f_prev, m, k) = cache
   sc = @. atol + rtol * max(abs(u_prev), abs(u_next))
@@ -53,7 +54,11 @@ function adjust!(cache::VCABMCache, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ
   # estimate the memory error at the predictor to size the retry.
   if errors[i] <= 1
     u2t!(u_next)
-    f_next = f2t!(t_next, integrated(cache))
+    f_next, error = check!(cache, f2t!, retire * sc)
+    if error > 1
+      reactivate!(cache, u)
+      return
+    end
   end
 
   # The Volterra integrals have the same order. Other orders only matter if they allow a larger time-step
@@ -81,6 +86,7 @@ function adjust!(cache::VCABMCache, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ
   pushfirst!(f_prev, f_next)
   if length(f_prev) > kmax
     pop!(f_prev)
+    retire!(cache, u, kmax, atol, rtol, retire)
   end
 end
 

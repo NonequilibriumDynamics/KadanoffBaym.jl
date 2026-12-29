@@ -14,6 +14,7 @@ rational(xs) = Rational{BigInt}.(xs)
     include("vie.jl")
     include("vcabm.jl")
     include("kb.jl")
+    include("columns.jl")
   end
 
   @testset "Langreth" begin
