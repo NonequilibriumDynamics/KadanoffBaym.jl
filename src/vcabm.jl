@@ -1,237 +1,149 @@
-# Part of the following code is licensed under the MIT "Exact" License,
-# from https://github.com/SciML/OrdinaryDiffEq.jl
+# Variable-order Adams method for the vector `u = [G(t1,t1); v(t1); G(t1,1); …; G(t1,t1)]`: Section III.5
 mutable struct VCABMCache{T,U}
-  u_prev::U
-  u_next::U
-  u_erro::U
+  t_prev::TimeGrid{T}
+  t_next::TimeGrid{T}
 
-  f_pred::U
-  # Accepted Newton differences remain unchanged during a trial; ϕ_n[1] = f_n.
-  ϕ_n::Vector{U}
-  ϕ_np1::Vector{U}
-  ϕstar_n::Vector{U}
+  u_prev::Vector{U}
+  u_next::Vector{U}
 
-  c::Vector{T}
-  g::Vector{T}
+  f_prev::Vector{Vector{U}}   # Last one first
+
+  n::Int                      # Length of `[G(t1,t1); v(t1)]`
+  m::Int                      # Length of a time column
+
   k::Int
-  steps::Int
-  error_k::T
+  dt::T
 
-  function VCABMCache{T}(kmax, u_prev::U) where {T,U}
-    z() = map(fields -> zero.(fields), u_prev)
-    return new{T,U}(u_prev, z(), z(), z(),
-                   [z() for _ in 1:(kmax + 2)], [z() for _ in 1:(kmax + 2)], [z() for _ in 1:(kmax + 1)],
-                   zeros(T, kmax + 1), zeros(T, kmax + 1), 1, 0, zero(T))
+  function VCABMCache(ts::TimeGrid{T}, u::Vector{U}, n, m) where {T,U}
+    return new{T,U}(ts, ts, [u; u[1:m]], u, [], n, m, 1, zero(T))
   end
 end
 
-function vcabm!(problem, u, times;
-                atol=1e-8, rtol=1e-6, dtini=0.0,
-                kmax=12,
-                kmax_vie=max(1, kmax ÷ 2), quadrature=:smooth)
-  quadrature in (:smooth, :split) || throw(ArgumentError("quadrature must be :smooth or :split"))
-
-  T = eltype(times)
-  w = initialize_weights(times, kmax_vie, quadrature)
-  corrections = quadrature == :split ? Vector{Vector{T}}() : nothing
-  isnothing(corrections) || split_corrections!(corrections, times, w, kmax_vie)
-
-  cache = VCABMCache{T}(kmax, u)
-  weights(i, j) = (isnothing(corrections) ? w[i] :
-    SplitWeights(w[i], corrections[j], max(1, j - kmax_vie) - 1), w[j])
-  f!(out, u) = problem(out, u, times, weights, length(times))
-  f!(cache.ϕ_n[1], cache.u_prev)
-
-  if iszero(dtini)
-    dtini = initial_step(cache.ϕ_n[1], cache.u_prev, atol, rtol)
-    dtini = max(dtini, nextfloat(last(times)) - last(times))
-  end
-
-  function step!()
-    k = quadrature == :split ? kmax_vie : min(cache.k, kmax_vie)
-    push!(w, update_weights(last(w), times, k, quadrature))
-    isnothing(corrections) || split_corrections!(corrections, times, w, kmax_vie)
-
-    predict!(cache, times)
-    correct!(cache, f!)
-    adjust!(cache, times, f!, kmax, atol, rtol)
-
-    accepted = cache.error_k <= one(cache.error_k)
-    accepted || pop!(w)
-    return accepted, cache.error_k, cache.k + 1
-  end
-  function advance!()
-    if !isempty(problem.g)
-      n = length(times)
-      problem.fv!(extend!(cache), times, w[n], w[n], n, n)
-    end
-  end
-  return (; step!, advance!, dt=dtini, w)
-end
-
-# The i-th time difference is known for s ≤ t[n-i]. Complete it with its
-# degree-(q-i) interpolant through t[n-i], …, t[n-q]. Diagonal evolution is excluded.
-function complete_triangle!(ϕ, times, degree, depth, scratch)
-  isempty(ϕ[1].g) && return ϕ
-  n = length(times)
-  q = min(degree, n - 1)
-  columns = length(first(ϕ[1].g))
-  @inbounds for i in 1:min(q, depth), col in (n - i + 1):columns
-    for block in eachindex(ϕ[1].g)
-      d = ϕ[i + 1].g[block]
-      d[col] = _recursivecopy!(d[col], d[n - i])
-    end
-    for j in (i + 1):q
-      L = prod((times[col] - times[n - m]) / (times[n - j] - times[n - m]) for m in i:q if m != j; init=one(eltype(times)))
-      for block in eachindex(ϕ[1].g)
-        d, δ = ϕ[i + 1].g[block], scratch.g[block]
-        δ[col] = muladd!(δ[col], -1, d[n - i], d[n - j])
-        d[col] = muladd!(d[col], L, δ[col], d[col])
-      end
-    end
-  end
-  return ϕ
-end
+column(t2, (; n, m)) = (n + m * (t2 - 1) + 1):(n + m * t2)
+integrated((; t_next, m)) = m > 0 ? collect(1:length(t_next)) : Int[]
 
 # Explicit Adams: Section III.5 Eq. (5.5)
-function predict!(cache::VCABMCache, times)
-  (; u_prev, u_next, g, ϕstar_n, k) = cache
-  @inbounds begin
-    ϕstar!(cache, times, min(k + 1, cache.steps + 1))
-    complete_triangle!(ϕstar_n, view(times, 1:(length(times) - 1)), k - 1, cache.steps, cache.u_erro)
-    g_coeffs!(cache, times, min(k + 2, length(times), length(g)))
-    muladd!(u_next, g[1], ϕstar_n[1], u_prev)
-    for i in 2:k
-      muladd!(u_next, g[i], ϕstar_n[i], u_next)
+function predict!(cache::VCABMCache)
+  (; t_next, u_prev, f_prev, k) = cache
+  cache.u_next = u_prev + adams(f_prev[1:k], t_next, length(t_next) - 1, cache)
+  return cache.u_next
+end
+
+# Implicit Adams: Section III.5 Eq (5.7)
+function correct!(cache::VCABMCache, f2t!)
+  (; t_next, u_prev, f_prev, k) = cache
+  f = [[f2t!(t_next, integrated(cache))]; f_prev]
+  Δu = [adams(f[1:q], t_next, length(t_next), cache) for q in max(k - 1, 1):min(k + 2, length(f))]
+  cache.u_next = u_prev + Δu[min(k, 2) + 1]
+  return Δu, first(f)
+end
+
+function adjust!(cache::VCABMCache, f2t!, u2t!, kmax, atol, rtol, qmax, qmin, γ)
+  Δu, f_next = correct!(cache, f2t!)
+  (; t_next, u_prev, u_next, f_prev, m, k) = cache
+  sc = @. atol + rtol * max(abs(u_prev), abs(u_next))
+
+  # Check the Adams error before evaluating the rhs at the correction: Section III.7 Eq. (7.3)
+  ks = range(max(k - 1, 1); length=length(Δu) - 1)
+  errors = [norm(Δu[i + 1] - Δu[i], sc) for i in eachindex(ks)]
+  factor(i) = clamp(errors[i]^(1 / (ks[i] + 1)), γ / qmax, γ / qmin)
+  i = min(k, 2)
+
+  # A failed correction may lie outside the domain of the rhs. In that case
+  # estimate the memory error at the predictor to size the retry.
+  if errors[i] <= 1
+    u2t!(u_next)
+    f_next = f2t!(t_next, integrated(cache))
+  end
+
+  # The Volterra integrals have the same order. Other orders only matter if they allow a larger time-step
+  errors[i] = max(errors[i], error_vie(cache, f2t!, f_next, sc, rtol, k))
+  if errors[i] > 1
+    # Round strictly below the rejected endpoint. Restart the stencil in case of a jump.
+    cache.dt = min(cache.dt * (γ / factor(i)), prevfloat(last(t_next)) - last(cache.t_prev))
+    cache.k = 1
+    resize!(f_prev, 1)
+    return
+  end
+  for j in eachindex(ks)
+    if j != i && factor(j) <= factor(i)
+      errors[j] = max(errors[j], error_vie(cache, f2t!, f_next, sc, rtol, ks[j]))
     end
   end
-  return u_next
-end
 
-# Adams–Moulton evaluated at the predictor (one PECE correction): Section III.5 Eq (5.7)
-function correct!(cache::VCABMCache, f!)
-  (; u_next, g, ϕ_np1, k) = cache
-  f!(ϕ_np1[1], u_next)
-  ϕ_np1!(cache, k + 1)
-  muladd!(u_next, g[max(k, 2)], ϕ_np1[k + 1], u_next)
-  return u_next
-end
+  # Control order: The highest one that allows the largest time-step
+  q = factor.(eachindex(ks))
+  cache.dt *= γ / minimum(q)
+  cache.k = ks[findlast(==(minimum(q)), q)]
 
-# E_j = A_{j+1}(f_c) - A_j(f_p), where A_j is the j-node Adams integral.
-function adams_error!(cache::VCABMCache, j, atol, rtol)
-  (; u_erro, u_prev, u_next, ϕ_np1, ϕstar_n, g) = cache
-  f_p = cache.f_pred
-  muladd!(u_erro, -1, f_p, ϕ_np1[1])
-  muladd!(u_erro, g[j], u_erro, 0)
-  muladd!(u_erro, g[j + 1] - g[j], ϕ_np1[j + 1], u_erro)
-  # D_m = ϕ_np1[m] - ϕ_np1[m-1] + ϕstar_n[m-1] vanishes outside reconstructed columns.
-  # Their contribution to E_j is ∑ (g[j] - g[m-1]) D_m.
-  for m in 3:j, r in 1:(m - 2), (block, E) in pairs(u_erro.g)
-    α = g[j] - g[m - 1]
-    col = length(E) + 1 - r
-    E[col] = muladd!(E[col], α, ϕ_np1[m].g[block][col], E[col])
-    E[col] = muladd!(E[col], -α, ϕ_np1[m - 1].g[block][col], E[col])
-    E[col] = muladd!(E[col], α, ϕstar_n[m - 1].g[block][col], E[col])
+  cache.t_prev = t_next
+  cache.u_prev = [u_next; u_next[1:m]]
+  pushfirst!(f_prev, f_next)
+  if length(f_prev) > kmax
+    pop!(f_prev)
   end
-  calculate_residuals!(u_erro, u_erro, u_prev, u_next, atol, rtol)
-  return state_norm(u_erro)
 end
 
-# Control order: Section III.7 Eq. (7.7)
-function adjust!(cache::VCABMCache, times, f!, kmax, atol, rtol)
-  (; g, k) = cache
-  @inbounds begin
-    cache.f_pred, cache.ϕ_np1[1] = cache.ϕ_np1[1], cache.f_pred
-    f!(cache.ϕ_np1[1], cache.u_next)
-    ϕ_np1!(cache, min(k + 2, cache.steps + 2))
-    complete_triangle!(cache.ϕ_np1, times, k + 1, cache.steps + 1, cache.u_erro)
+# Integrates the interpolant of the rhs `f` at `ts[t1]`, `ts[t1-1]`, … over the last time-step
+function adams(f, ts, t1, cache)
+  (; n, m) = cache
+  r = t1:-1:(t1 - length(f) + 1)
+  x, l = stencil_nodes(ts, r), length(ts)
+  D, g = divided_differences(x), g_coeffs(x, ts[l - 1], ts[l])
 
-    # Calculate error: Section III.7 Eq. (7.3)
-    if k == 1
-      muladd!(cache.u_erro, -1, cache.ϕstar_n[1], cache.f_pred)
-      calculate_residuals!(cache.u_erro, cache.u_erro, cache.u_prev, cache.u_next, atol, rtol)
-      cache.error_k = abs(g[2] - g[1]) * state_norm(cache.u_erro)
-    else
-      cache.error_k = adams_error!(cache, k, atol, rtol)
-    end
-    isnan(cache.error_k) && error("Local error is NaN at t = $(last(times)); the trial state or right-hand side is undefined.")
-    cache.error_k > one(cache.error_k) && return
+  Δu = zeros(eltype(f[1]), n + m * l)
+  i = 1:(n + m * last(r))
+  for (w, f) in zip(D * g, f)
+    @views Δu[i] .+= w .* f[i]
+  end
 
-    if cache.steps < 4 || k < 3
-      cache.k = min(k + 1, 3, kmax)
-    else
-      error_k1 = adams_error!(cache, k - 1, atol, rtol)
-      error_k2 = adams_error!(cache, k - 2, atol, rtol)
-      if max(error_k2, error_k1) <= cache.error_k
-        cache.k = k - 1
-      elseif k < kmax && cache.steps >= k
-        calculate_residuals!(cache.u_erro, cache.ϕ_np1[k + 2], cache.u_prev, cache.u_next, atol, rtol)
-        error_kstar = abs(g[k + 2] - g[k + 1]) * state_norm(cache.u_erro)
-        if error_kstar < cache.error_k
-          cache.k = k + 1
-          cache.error_k = one(cache.error_k)   # Limit step growth when increasing order.
-        end
+  # Since fv! can be discontinuous at the diagonal, it is only evaluated at t1 >= t2. In new time columns,
+  # the previous ones replace the missing points of the interpolant
+  if m > 0
+    for t2 in (last(r) + 1):(l - 1)
+      ws = triangle_weights(D, g, x, ts[t2])
+      # Columns more recent than t2 have zero weight at this knot.
+      for b in (t1 - t2 + 1):length(r), a in 1:b
+        @views Δu[column(t2, cache)] .+= ws[a, b] .* f[a][column(r[b], cache)]
       end
     end
-    cache.steps += 1
-    cache.u_prev, cache.u_next = cache.u_next, cache.u_prev
-    cache.ϕ_n, cache.ϕ_np1 = cache.ϕ_np1, cache.ϕ_n
+    Δu[column(l, cache)] = Δu[1:m] # Starts at the diagonal
   end
+  return Δu
 end
 
-# G(tₙ,tₙ) = D(tₙ); return the new column's vertical-derivative output.
-function extend!(cache::VCABMCache)
-  for (a, d) in pairs(cache.u_prev.d)
-    value = only(d)
-    for u in (cache.u_next, cache.u_erro, cache.f_pred)
-      push!(u.g[a], zero(value))
-    end
-    for history in (cache.ϕ_n, cache.ϕ_np1, cache.ϕstar_n), ϕ in history
-      push!(ϕ.g[a], zero(value))
-    end
-    push!(cache.u_prev.g[a], recursivecopy(value))
+# Error of the Volterra integrals of order `k`, which accumulates over the total time
+function error_vie(cache, f2t!, f, sc, rtol, k)
+  (; t, w, w_ret, l0) = cache.t_next
+  cols, f′ = integrated(cache), copy(f)
+
+  # Compare the first column without enough points with the next order
+  if !isempty(cols)
+    i = searchsortedfirst(cols, length(w_ret) + 1)
+    f2t!(TimeGrid(t, w, w_ret, k < cache.k ? k : k + 1, l0), cols[[i]], f′)
   end
-  return FieldSlice(cache.ϕ_n[1].g, length(first(cache.u_prev.g)))
+
+  # In the first and the last column and in the last one with enough points, change the weights
+  Δw = weight_change(last_term_weights, t, l0, k + 1)
+  j = findfirst(!iszero, Δw)
+  if !isnothing(j)
+    i = [1, searchsortedlast(cols, j), length(cols)]
+    f2t!(TimeGrid(t, [w[1:(end - 1)]; [w[end] + Δw]], w_ret, k, l0), cols[intersect(i, eachindex(cols))], f′)
+  end
+
+  return norm(f′ - f, sc * max(rtol * norm(f, sc), inv(t[end] - t[1])))
 end
 
-# Scale the accepted endpoint differences to the proposed step: Section III.5 Eq. (5.10)
-function ϕstar!(cache, times, k)
-  (; ϕ_n, ϕstar_n) = cache
-  @inbounds begin
-    t = @view times[end:-1:1]
-    β = one(eltype(times))
-    _recursivecopy!(ϕstar_n[1], ϕ_n[1])
-    for i in 2:k
-      β = β * (t[1] - t[i]) / (t[2] - t[i + 1])
-      muladd!(ϕstar_n[i], β, ϕ_n[i], 0)
-    end
-  end
+# ODE norm: Section II.4 (4.10)
+function norm(u, sc)
+  error = maximum(((x, y),) -> iszero(x) ? zero(y) : abs(x) / y, zip(u, sc); init=zero(eltype(sc)))
+  return isnan(error) ? oftype(error, Inf) : error
 end
 
-function g_coeffs!(cache, times, k)
-  (; c, g) = cache
-  @inbounds begin
-    t = @view times[end:-1:1]
-    dt = t[1] - t[2]
-    for i in 1:k
-      # Ascending q leaves c[q + 1] in the preceding recurrence row.
-      for q in 1:(k - (i - 1))
-        if i > 2
-          c[q] = muladd(-dt / (t[1] - t[i]), c[q + 1], c[q])
-        elseif i == 1
-          c[q] = one(dt) / q
-        elseif i == 2
-          c[q] = one(dt) / (q * (q + 1))
-        end
-      end
-      g[i] = c[1] * dt
-    end
-  end
-end
+# Starting Step Size: Section II.4
+function initial_step(f0, u0, atol, rtol)
+  sc = @. atol + rtol * abs(u0)
+  d0, d1 = norm(u0, sc), norm(f0, sc)
 
-function ϕ_np1!(cache, k)
-  (; ϕ_np1, ϕstar_n) = cache
-  @inbounds for i in 2:k
-    muladd!(ϕ_np1[i], -1, ϕstar_n[i - 1], ϕ_np1[i - 1])
-  end
+  return min(d0, d1) < 1e-5 ? 1e-6 : 1e-2 * d0 / d1
 end

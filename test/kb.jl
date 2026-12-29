@@ -1,247 +1,3 @@
-@testset "Matrix RHS buffers preserve accepted history" begin
-  H = ComplexF64[0.3 0.4; 0.4 -0.3]
-  G0 = ComplexF64[-im 0; 0 -2im]
-  solutions = []
-  for storage in (:dense, :blocks), inplace in (false, true)
-    data = storage == :blocks ? reshape([copy(G0)], 1, 1) : reshape(copy(G0), 2, 2, 1, 1)
-    G = GreenFunction(data, SkewHermitian)
-    function fv!(out, ts, w1, w2, t1, t2)
-      F = -im * H * G[t1, t2]
-      if inplace
-        out[1] .= F
-      else
-        out[1] = F
-      end
-      nothing
-    end
-    function fd!(out, ts, w1, w2, t1, t2)
-      F = -im * (H * G[t1, t2] - G[t1, t2] * H)
-      if inplace
-        out[1] .= F
-      else
-        out[1] = F
-      end
-      nothing
-    end
-    sol = kbsolve!(fv!, fd!, [G], (0.0, 1.0); atol=1e-8, rtol=1e-8, dtini=1e-3, dtmax=0.02)
-    @test G[1, 1] == G0
-    @test maximum(maximum(abs.(G[i, j] - exp(-im * H * t1) * G0 * exp(im * H * t2)))
-                  for (i, t1) in enumerate(sol.t), (j, t2) in enumerate(sol.t)) < 1e-7
-    push!(solutions, (t=sol.t, G=[G[i, j] for i in eachindex(sol.t), j in eachindex(sol.t)]))
-  end
-  for sol in solutions[2:end]
-    @test sol.t == solutions[1].t
-    @test sol.G == solutions[1].G
-  end
-end
-
-@testset "Nested field values preserve history" begin
-  initial = reshape([zeros(1, 1)], 1, 1)
-  C = reshape([ones(1, 1)], 1, 1)
-  G = GreenFunction(reshape([initial], 1, 1), Symmetrical)
-  v = GreenFunction([initial], OnePoint)
-  fv!(out, ts, w1, w2, i, j) = (out[1] = C)
-  fd!(out, ts, w1, w2, i, j) = (out[1] = 2C)
-  f1!(out, ts, w, i) = (out[1] = C)
-  sol = kbsolve!(fv!, fd!, [G], (0.0, 0.375);
-                 v0=[v], f1!, dtini=0.125, dtmax=0.125, atol=1.0, rtol=0.0)
-  @test iszero(only(only(initial)))
-  @test [only(only(v[i])) for i in eachindex(sol.t)] ≈ sol.t
-  @test [only(only(G[i, j])) for i in eachindex(sol.t), j in eachindex(sol.t)] ≈
-        [t + s for t in sol.t, s in sol.t]
-end
-
-@testset "A diagonal cusp uses only physical RHS history" begin
-  tol = 1e-7
-  for times in ([0.0], [0.0, 0.05, 0.12, 0.2])
-    G = GreenFunction([exp(-abs(t - s)) for t in times, s in times], Symmetrical)
-    function fv!(out, ts, w1, w2, i, j)
-      @assert i >= j
-      out[1] = -G[i, j]
-      nothing
-    end
-    fd!(out, args...) = (out[1] = 0; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (times, 1.0); atol=tol, rtol=tol)
-    @test last(sol.t) == 1.0
-    @test length(sol.t) < 100
-    @test maximum(abs.(G.data .- [exp(-abs(t - s)) for t in sol.t, s in sol.t])) < 3tol
-  end
-end
-
-@testset "Free level startup and rejected endpoint" begin
-  for dtini in (1e-6, 1e-2, 1.0)
-    G = GreenFunction(fill(-1.0im, 1, 1), SkewHermitian)
-    born = Float64[]
-    function fv!(out, ts, w1, w2, t1, t2)
-      @assert t1 == length(ts)
-      t1 == t2 && push!(born, ts[t1])
-      out[1] = -im * G[t1, t2]
-      nothing
-    end
-    fd!(out, ts, w1, w2, t1, t2) = (out[1] = 0; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (0.0, 1.0); atol=1e-8, rtol=1e-8, dtini)
-
-    @test sol.t[end] == 1.0
-    @test all(>(0), diff(sol.t))
-    @test born == sol.t[1:end-1]
-    @test maximum(abs.(G.data .- [-im * exp(-im * (t1 - t2)) for t1 in sol.t, t2 in sol.t])) < 1e-6
-  end
-
-  G = GreenFunction(fill(-1.0im, 1, 1), SkewHermitian)
-  fv_stop!(out, ts, w1, w2, i, j) = (out[1] = -im * G[i, j]; nothing)
-  fd_stop!(out, args...) = (out[1] = 0; nothing)
-  observed = Vector{Float64}[]
-  stop(ts) = (push!(observed, copy(ts)); length(observed) == 2)
-  sol = kbsolve!(fv_stop!, fd_stop!, [G], (0.0, 1.0); dtini=0.1, atol=1e-8, rtol=1e-8, stop)
-  @test observed == [[0.0], [0.0]]
-  @test sol.t == [0.0]
-  @test G.data == fill(-1.0im, 1, 1)
-end
-
-@testset "One-time variables control accuracy" begin
-  errors = Float64[]
-  for tol in (1e-6, 1e-9)
-    G = GreenFunction(ones(1, 1), Symmetrical)
-    v = GreenFunction(ones(ComplexF64, 1), OnePoint)
-    f0!(out, ts, w1, w2, t1, t2) = (out[1] = 0; nothing)
-    f1!(out, ts, w, t) = (out[1] = -10im * v[t]; nothing)
-    sol = kbsolve!(f0!, f0!, [G], (0.0, 1.0); v0=[v], f1!, atol=tol, rtol=tol, dtini=1e-3, dtmax=0.1)
-
-    @test sol.t[end] == 1.0
-    push!(errors, maximum(abs.(v.data .- exp.(-10im .* sol.t))))
-    @test errors[end] < 100tol
-  end
-  @test errors[2] < errors[1] / 100
-
-  v = GreenFunction([1.0], OnePoint)
-  sol = kbsolve!(Returns(nothing), Returns(nothing), typeof(v)[], (0.0, 0.1);
-    v0=[v], f1! =(out, ts, w, i) -> (out[1] = -v[i]), atol=1e-8, rtol=1e-8)
-  @test v[:] ≈ exp.(-sol.t) atol=1e-7 rtol=1e-7
-end
-
-@testset "Time-grid types and continuation" begin
-  for (t0, tmax) in ((0, 1), (0f0, 0.1), (0f0, 0.1f0), ([0.0, 0.03, 0.1, 0.2], 1.0), (0.0, 0.0))
-    times = t0 isa Real ? [t0] : t0
-    G = GreenFunction([-im * exp(-im * (t1 - t2)) for t1 in times, t2 in times], SkewHermitian)
-    fv!(out, ts, w1, w2, t1, t2) = (out[1] = -im * G[t1, t2]; nothing)
-    fd!(out, ts, w1, w2, t1, t2) = (out[1] = 0; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (t0, tmax); atol=1e-7, rtol=1e-7, dtmax=0.05)
-
-    @test sol.t[end] == tmax
-    @test all(>(0), diff(sol.t))
-    @test G[:, 1] ≈ -im .* exp.(-im .* (sol.t .- sol.t[1])) atol=1e-5 rtol=1e-5
-  end
-end
-
-@testset "Volterra continuation preserves integration accuracy" begin
-  for tol in (1e-6, 1e-9)
-    G = GreenFunction(ones(1, 1), Symmetrical)
-    v = GreenFunction([1.0], OnePoint)
-    f0!(out, ts, w1, w2, t1, t2) = (out[1] = 0; nothing)
-    f1!(out, ts, w, t) = (out[1] = 1 - sum(w[i] * v[i] for i in eachindex(w)); nothing)
-
-    first = kbsolve!(f0!, f0!, [G], (0.0, 1.0); v0=[v], f1!, atol=tol, rtol=tol)
-    second = kbsolve!(f0!, f0!, [G], (first.t, 2.0); v0=[v], f1!, atol=tol, rtol=tol)
-    @test second.t[end] == 2.0
-    @test maximum(abs.(v.data .- cos.(second.t) .- sin.(second.t))) < 20tol
-  end
-end
-
-@testset "Time steps advance representable times" begin
-  for offset in (1e12, -1e12, 1f4)
-    G = GreenFunction(fill(-1.0im, 1, 1), SkewHermitian)
-    fv!(out, ts, w1, w2, i, j) = (out[1] = -im * G[i, j]; nothing)
-    fd!(out, args...) = (out[1] = 0; nothing)
-    tmax = offset + oftype(offset, 0.1)
-    sol = kbsolve!(fv!, fd!, [G], (offset, tmax); atol=1e-6, rtol=1e-6)
-    @test last(sol.t) == tmax
-    @test all(>(0), diff(sol.t))
-    @test all(w -> all(isfinite, w), sol.w)
-    @test G[length(sol.t), 1] ≈ -im * exp(-im * (tmax - offset)) atol=1e-5 rtol=1e-5
-  end
-
-  G = GreenFunction(ones(1, 1), Symmetrical)
-  f0!(out, args...) = (out[1] = 0; nothing)
-  sol = kbsolve!(f0!, f0!, [G], (0.0, 1.0); dtini=1e-20)
-  @test last(sol.t) == 1.0
-  @test all(>(0), diff(sol.t))
-  @test all(isone, G.data)
-
-  G = GreenFunction(ones(1, 1), Symmetrical)
-  sol = kbsolve!(f0!, f0!, [G], (0.0, Inf); stop=ts -> length(ts) == 8)
-  @test length(sol.t) == 8
-  @test all(isfinite, sol.t)
-  @test all(>(0), diff(sol.t))
-
-  for options in ((dtini=1e-10,), (dtmax=1e-10,), (dtmax=0.75 * (nextfloat(1e12) - 1e12),))
-    G = GreenFunction(ones(1, 1), Symmetrical)
-    @test_throws ErrorException kbsolve!(f0!, f0!, [G], (1e12, 1e12 + 1); options...)
-  end
-  G = GreenFunction(fill(-1.0im, 1, 1), SkewHermitian)
-  f_reject!(out, ts, w1, w2, i, j) = (out[1] = -im * G[i, j]; nothing)
-  attempts = Ref(0)
-  stop(ts) = (attempts[] += 1; attempts[] > 8)
-  @test_throws ErrorException kbsolve!(f_reject!, f0!, [G], (1e12, 1e12 + 0.1); atol=2e-9, rtol=2e-9, stop)
-  @test attempts[] < 8
-  G = GreenFunction(ones(2, 2), Symmetrical)
-  @test_throws AssertionError kbsolve!(f0!, f0!, [G], ([0.0, 0.0], 1.0))
-end
-
-@testset "Each function retains its own storage capacity" begin
-  for capacities in ((1, 8), (8, 1), (8, 8))
-    G = [GreenFunction(fill(Float64(i), n, n), Symmetrical) for (i, n) in enumerate(capacities)]
-    v = GreenFunction(fill(3.0, 1), OnePoint)
-    f0!(out, args...) = (out .= 0; nothing)
-    sol = kbsolve!(f0!, f0!, G, (0.0, 0.1); v0=[v], f1! =f0!, dtini=0.01, dtmax=0.01)
-    @test last(sol.t) == 0.1
-    @test all(g -> size(g) == (length(sol.t), length(sol.t)), G)
-    @test all(i -> all(==(i), G[i].data), eachindex(G))
-    @test size(v) == (length(sol.t),)
-    @test all(==(3), v.data)
-  end
-end
-
-@testset "Coupled correctors use the same predicted state" begin
-  G = GreenFunction(fill(2.0, 1, 1), Symmetrical)
-  v = GreenFunction([3.0], OnePoint)
-  fv!(out, ts, w1, w2, t1, t2) = (out[1] = 0; nothing)
-  fd!(out, ts, w1, w2, t1, t2) = (out[1] = v[t1]; nothing)
-  f1!(out, ts, w, t) = (out[1] = G[t, t]; nothing)
-  h = 0.1
-  sol = kbsolve!(fv!, fd!, [G], (0.0, h); v0=[v], f1!, dtini=h, atol=1.0, rtol=0.0)
-
-  @test sol.t == [0.0, h]
-  @test G[end, end] ≈ 2 + 3h + 2h^2 / 2
-  @test v[end] ≈ 3 + 2h + 3h^2 / 2
-end
-
-@testset "Auxiliary quantities follow the initial and trial boundaries" begin
-  G = GreenFunction(ones(1, 1), Symmetrical)
-  auxiliary = zeros(2, 2)
-  callback(ts, w1, w2, i, j) = (auxiliary[i, j] = 2G[i, j]; nothing)
-  fv!(out, ts, w1, w2, i, j) = (out[1] = auxiliary[i, j]; nothing)
-  fd!(out, ts, w1, w2, i, j) = (out[1] = 2auxiliary[i, j]; nothing)
-  h = 0.1
-  kbsolve!(fv!, fd!, [G], (0.0, h); callback, dtini=h, atol=1.0, rtol=0.0)
-  @test G[2, 1] ≈ 1 + 2h + 2h^2
-  @test G[2, 2] ≈ 1 + 4h + 8h^2
-end
-
-@testset "Maximum step and maximum order" begin
-  G = GreenFunction(ones(1, 1), Symmetrical)
-  f0!(out, ts, w1, w2, t1, t2) = (out[1] = 0; nothing)
-  sol = kbsolve!(f0!, f0!, [G], (0.0, 0.3); dtini=0.5, dtmax=0.1)
-  @test sol.t[end] == 0.3
-  @test maximum(diff(sol.t)) <= 0.1 * (1 + 8eps())
-
-  G = GreenFunction(ones(1, 1), Symmetrical)
-  fv!(out, ts, w1, w2, t1, t2) = (out[1] = G[t1, t2]; nothing)
-  fd!(out, ts, w1, w2, t1, t2) = (out[1] = 2G[t1, t2]; nothing)
-  sol = kbsolve!(fv!, fd!, [G], (0.0, 2.0); atol=1e-4, rtol=1e-4, dtini=0.001, dtmax=0.1, kmax=3, stop=ts -> length(ts) > 80)
-  @test sol.t[end] == 2.0
-  @test length(sol.t) < 40
-end
-
 @testset "1-time benchmark" begin
   λ = 0.2
   atol = 1e-7
@@ -307,8 +63,15 @@ end
 
   @test G[:, 1] ≈ [sol(t1) for t1 in kb.t] atol = atol rtol = 2e0rtol
   v(t) = 1 / 2 + cos(sqrt(2) * t) / 2 - sin(sqrt(2) * t) / sqrt(2)
-  exact = [cos(t - s) + v(min(t, s)) * sin(abs(t - s)) for t in kb.t, s in kb.t]
-  @test G.data ≈ exact atol=atol rtol=5rtol
+  exact(ts) = [cos(t - s) + v(min(t, s)) * sin(abs(t - s)) for t in ts, s in ts]
+  # The integrand has a kink at the diagonal
+  @test G.data ≈ exact(kb.t) atol=atol rtol=10rtol
+
+  # Coarse tolerance
+  G = GreenFunction(ones(1, 1), Symmetrical)
+  ts = kbsolve!(fv!, fd!, [G], (0.0, 6.0); atol=1e-7, rtol=1e-4).t
+  @test length(ts) < 100
+  @test G.data ≈ exact(ts) rtol=1e-3
 end
 
 @testset "2-time benchmark" begin
@@ -484,160 +247,391 @@ end
   @test [abs2(φ[k]) / 2 for k in eachindex(sol.t)] ≈ [N * exp(-2D * t) for t in sol.t] atol=1e-2 rtol=1e-2
 end
 
-@testset "Initial step includes vertical evolution" begin
-  for θ in ([0.0], [0.0, 0.05, 0.2]), ω in (1e-6, 1.0, 1e6)
-    G = GreenFunction([1 + abs(t - s) for t in θ, s in θ], Symmetrical)
-    fv!(out, ts, w1, w2, i, j) = (out[1] = ω; nothing)
-    fd!(out, args...) = (out[1] = 0; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (θ / ω, 1 / ω); atol=1e-6, rtol=1e-6, stop=ts -> length(ts) == length(θ) + 1)
-    u = vcat(1 .+ last(θ) .- θ, [1.0])
-    h = maximum(u ./ (1 .+ u)) / maximum(1 ./ (1 .+ u[1:end-1])) / 100
-    @test ω * (sol.t[end] - sol.t[end-1]) ≈ h
-    @test G[end, end-1] ≈ 1 + h
-  end
-end
+@testset "Initial times" begin
+  # With a cusp and a jump at equal times
+  for t0 in ([0.0], [-0.2, -0.15, -0.08, 0.0])
+    G = GreenFunction([exp(-abs(t - s)) for t in t0, s in t0], Symmetrical)
+    R = GreenFunction([t >= s ? exp(-2im * (t - s)) : 0.0im for t in t0, s in t0], Retarded)
 
-@testset "Infinite error can reject a finite trial" begin
-  cache = KadanoffBaym.VCABMCache{Float64}(3, (g=(), d=(), v=([0.0],)))
-  for h in (1.0, 1e-160)
-    times = [0.0, h]
-    f!(out, _) = (out.v[1][1] = 1e300 * h; nothing)
-    KadanoffBaym.predict!(cache, times)
-    KadanoffBaym.correct!(cache, f!)
-    KadanoffBaym.adjust!(cache, times, f!, 3, 1e-10, 0.0)
-    @test all(isfinite, only(cache.u_next.v))
-    if h == 1
-      @test cache.error_k == Inf
-      @test cache.steps == 0
-      @test cache.u_prev.v == ([0.0],)
-    else
-      @test cache.error_k < 1
-      @test cache.steps == 1
-      @test only(only(cache.u_prev.v)) ≈ (1e300 * h) * h / 2
+    function fv!(out, ts, w1, w2, i, j)
+      @assert length(ts) == length(w1) == i >= j == length(w2)
+      out[1] = -G[i, j]
+      out[2] = -2im * R[i, j]
     end
+
+    ts = kbsolve!(fv!, Returns(nothing), [G, R], (t0, 1.0); atol=1e-7, rtol=1e-7).t
+    @test ts[eachindex(t0)] == t0
+    @test length(ts) < 60
+    @test G.data ≈ [exp(-abs(t - s)) for t in ts, s in ts] rtol=1e-7
+    @test R.data ≈ [t >= s ? exp(-2im * (t - s)) : 0.0im for t in ts, s in ts] rtol=1e-6
   end
 end
 
-@testset "Undefined trial errors cannot be accepted" begin
-  for onepoint in (false, true), overflow in (false, true)
-    G = GreenFunction(ones(1, 1), Symmetrical)
-    v = GreenFunction(ones(1), OnePoint)
-    rhs(y, t) = overflow ? -1e200 * y : (t > 0.5 ? NaN : -y)
-    fv!(out, ts, w1, w2, i, j) = (out[1] = onepoint ? 0 : rhs(G[i, j], ts[i]); nothing)
-    fd!(out, args...) = (out[1] = 0; nothing)
-    f1!(out, ts, w, i) = (out[1] = rhs(v[i], ts[i]); nothing)
-    @test_throws r"Local error is NaN at t = 1.0" kbsolve!(fv!, fd!, [G], (0.0, 1.0);
-      v0=onepoint ? [v] : [], f1!, atol=1e-8, rtol=1e-8, dtini=1.0)
+@testset "Time types" begin
+  for (t0, tmax) in ((0, 1), (0f0, 0.1), (0f0, 0.1f0), (1f4, 1f4 + 0.1f0), (1e12, 1e12 + 0.1), (0.0, 0.0))
+    G = GreenFunction(fill(-1.0im, 1, 1), SkewHermitian)
+    fv!(out, ts, w1, w2, i, j) = (out[1] = -im * G[i, j])
+    ts = kbsolve!(fv!, Returns(nothing), [G], (t0, tmax); atol=1e-6, rtol=1e-6).t
+    @test eltype(ts) == float(promote_type(typeof(t0), typeof(tmax)))
+    @test last(ts) == tmax
+    @test all(>(0), diff(ts))
+    @test G[:, 1] ≈ -im .* exp.(-im .* (ts .- ts[1])) atol=1e-5
   end
 end
 
-@testset "Inactive fields do not dilute adaptive error control" begin
-  function with_inactive_fields(n)
-    G = [GreenFunction(fill(a == 1 ? -1.0im : 0.0im, 1, 1), SkewHermitian) for a in 1:n]
-    function fv!(out, t, w1, w2, i, j)
-      out[1] = -im * G[1][i, j]
-      for a in 2:n
-        out[a] = 0
-      end
+@testset "1-time functions" begin
+  # v′(t) = -∫₀ᵗ v(s) ds
+  for (kmax, rtol) in ((12, 1e-8), (3, 1e-4))
+    v, calls = GreenFunction([1.0], OnePoint), Ref(0)
+    function f1!(out, ts, w1, i)
+      calls[] += 1
+      out[1] = -sum(w1[j] * v[j] for j in eachindex(w1))
     end
-    fd!(out, args...) = fill!(out, 0)
-    sol = kbsolve!(fv!, fd!, G, (0.0, 1.0); atol=1e-7, rtol=1e-7)
-    return sol.t, G
+    ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 50.0); v0=[v], f1!, atol=rtol/100, rtol, kmax).t
+    @test length(ts) < 400
+    @test calls[] < 4.5length(ts)   # Other orders are only checked if needed
+    @test maximum(abs, v.data - cos.(ts)) < 20rtol
   end
-  t, G = with_inactive_fields(1)
-  padded_t, padded_G = with_inactive_fields(16)
-  @test t == padded_t
-  @test G[1].data == padded_G[1].data
-  @test all(g -> iszero(g.data), padded_G[2:end])
+
+  # Stability of high orders
+  y = GreenFunction([1.0 + 0im], OnePoint)
+  g1!(out, ts, w1, i) = (out[1] = -im * y[i])
+  ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 50.0); v0=[y], f1! =g1!, atol=1e-6, rtol=1e-4).t
+  @test length(ts) < 190
+  @test maximum(abs, y.data - cis.(-ts)) < 5e-3
 end
 
-@testset "RHS callbacks may reuse a matrix workspace between calls" begin
-  A = [1.0 0.25; 0.25 2.0]
-  for initial in ([0.0], [0.0, 0.25, 0.5])
-    G = GreenFunction([min(t, s) * A for t in initial, s in initial], Symmetrical)
-    v = GreenFunction([2t * A for t in initial], OnePoint)
-    work = zero(A)
-    fv!(out, ts, w1, w2, i, j) = (out[1] = zero(A); nothing)
-    fd!(out, ts, w1, w2, i, j) = (work .= A; out[1] = work; nothing)
-    f1!(out, ts, w, i) = (work .= 2A; out[1] = work; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (initial, 1.0); v0=[v], f1!,
-                   dtini=0.125, dtmax=0.125, atol=1.0, rtol=0.0)
-    @test sol.t == [initial; collect(last(initial)+0.125:0.125:1.0)]
-    @test all(isapprox(G[i, j], min(t, s) * A; atol=1e-14, rtol=0) for (i, t) in enumerate(sol.t), (j, s) in enumerate(sol.t))
-    @test all(isapprox(v[i], 2t * A; atol=1e-14, rtol=0) for (i, t) in enumerate(sol.t))
-  end
-end
+@testset "Restarts" begin
+  # Promoting the end time must preserve the adaptive rule used for the past.
+  v = GreenFunction(Float32[1], OnePoint)
+  f1!(out, ts, w, i) = (out[1] = sum(w .* ts.^2))
+  restart(t, tmax) = kbsolve!(nothing, nothing, GreenFunction[], (t, tmax);
+                              v0=[v], f1!, dtini=0.125f0, dtmax=0.125f0, kmax=3, rtol=1e-3, atol=1e-5).t
+  a = restart(0f0, 1f0)
+  b = restart(a, 1.25)
+  @test eltype(b) == Float64
+  @test b.w[eachindex(a)] == a.w
+  @test b.w_ret[eachindex(a.w_ret)] == a.w_ret
+  @test last(b) == 1.25
 
-@testset "Each time-row derivative is captured before workspace reuse" begin
-  A = [1.0 0.25; 0.25 2.0]
-  G = GreenFunction(reshape([zero(A)], 1, 1), Symmetrical)
-  work = [zero(A) for _ in 1:Threads.maxthreadid()]
-  function fv!(out, ts, w1, w2, i, j)
-    buffer = work[Threads.threadid()]
-    buffer .= ts[j] .* A
-    out[1] = buffer
-    nothing
-  end
-  function fd!(out, ts, w1, w2, i, j)
-    buffer = work[Threads.threadid()]
-    buffer .= (2ts[i]) .* A
-    out[1] = buffer
-    nothing
-  end
-  sol = kbsolve!(fv!, fd!, [G], (0.0, 1.0); dtini=0.125, dtmax=0.125, atol=1.0, rtol=0.0)
-  @test sol.t == collect(0.0:0.125:1.0)
-  @test all(isapprox(G[i, j], t * s * A; atol=1e-14, rtol=0) for (i, t) in enumerate(sol.t), (j, s) in enumerate(sol.t))
-end
-
-@testset "Automatic startup uses the coupled field norm" begin
-  function linear_startup(scale, dummy)
-    G = GreenFunction(fill(scale, 1, 1), Symmetrical)
-    v = GreenFunction([scale], OnePoint)
-    fv!(out, args...) = (out[1] = scale; nothing)
-    fd!(out, args...) = (out[1] = 2scale; nothing)
-    f1!(out, args...) = (out[1] = 0; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (0.0, 1.0); v0=dummy ? [v] : [], f1!, atol=scale * 1e-8, rtol=1e-8)
-    return sol.t, G.data ./ scale
-  end
-  times, _ = linear_startup(1.0, false)
-  @test times[2] == 0.005
-  for scale in (0.125, 1.0, 8.0), dummy in (false, true)
-    ts, values = linear_startup(scale, dummy)
-    @test ts == times
-    @test values ≈ [1 + t + s for t in ts, s in ts] atol=1e-14 rtol=0
-  end
-
-  grids = []
-  for onepoint in (false, true)
+  # With the weights of the previous times or with new ones
+  for rtol in (1e-2, 1e-4, 1e-6, 1e-8), dT in (0.4, 4.0), grid in (identity, collect)
     G = GreenFunction(ones(1, 1), Symmetrical)
-    v = GreenFunction([1.0], OnePoint)
-    fv!(out, args...) = (out[1] = 0; nothing)
-    fd!(out, args...) = (out[1] = onepoint ? 0 : 1; nothing)
-    f1!(out, args...) = (out[1] = onepoint ? 1 : 0; nothing)
-    sol = kbsolve!(fv!, fd!, [G], (0.0, 1.0); v0=[v], f1!, atol=1e-8, rtol=1e-8)
-    push!(grids, sol.t)
-    @test sol.t[2] == 0.01
-    @test G.data ≈ [1 + (onepoint ? 0 : min(t, s)) for t in sol.t, s in sol.t] atol=1e-14 rtol=0
-    @test v.data ≈ 1 .+ (onepoint ? sol.t : zero(sol.t)) atol=1e-14 rtol=0
+    fv!(out, ts, w1, w2, i, j) = (out[1] = sin(ts[j]) - sum(w1[k] * G[k, j] for k in eachindex(w1)))
+    ts, ws = [0.0], [[0.0]]
+    for tmax in dT:dT:8
+      t0, w0 = grid(ts), ws
+      ts, ws = kbsolve!(fv!, Returns(nothing), [G], (t0, tmax); atol=rtol/100, rtol, stop=ts -> length(ts) > 600)
+      @test ts[eachindex(t0)] == t0
+      @test grid == collect || ws[eachindex(t0)] == w0
+    end
+    @test last(ts) == 8
+    @test maximum(abs, G.data - [cos(t - s) for t in ts, s in ts]) < rtol
   end
-  @test grids[1] == grids[2]
 end
 
-@testset "Time-loop storage grows geometrically and preserves accepted values" begin
-  v = GreenFunction(zeros(1), OnePoint)
-  problem = (; g=(), v=(v,))
-  times = [0.0]
-  capacities = Int[]
-  function step!()
-    capacity = length(v)
-    (isempty(capacities) || last(capacities) != capacity) && push!(capacities, capacity)
-    v[length(times)] = last(times)
-    return true, nothing, nothing
+@testset "Output of the rhs" begin
+  # G(t,s) = (t² + ts + s²) A and v(t) = t² A
+  A = [1.0 0.25; 0.25 2.0]
+  works = [zero(A) for _ in 1:Threads.maxthreadid()]
+  replace!(out, x) = (out[1] = x)
+  add!(out, x) = (out[1] .+= x)
+  reuse!(out, x) = (out[1] = (works[Threads.threadid()] .= x))
+
+  for write! in (replace!, add!, reuse!), stored in (false, true)
+    field(blocks, U) = GreenFunction(stored ? blocks : stack(blocks), U)
+    G, v = field(fill(zero(A), 1, 1), Symmetrical), field([zero(A)], OnePoint)
+    fv!(out, ts, w1, w2, i, j) = write!(out, (2ts[i] + ts[j]) * A)
+    fd!(out, ts, w1, w2, i, j) = write!(out, 6ts[i] * A)
+    f1!(out, ts, w1, i) = write!(out, 2ts[i] * A)
+    ts = kbsolve!(fv!, fd!, [G], (0.0, 1.0); v0=[v], f1!, dtini=0.125, dtmax=0.125, atol=1.0, rtol=0.0, kmax=1).t
+    @test ts == 0:0.125:1
+    @test all(isapprox(G[i, j], (t^2 + t * s + s^2) * A; atol=1e-14) for (i, t) in pairs(ts), (j, s) in pairs(ts))
+    @test all(isapprox(v[i], t^2 * A; atol=1e-14) for (i, t) in pairs(ts))
   end
-  KadanoffBaym.timeloop!(step!, () -> nothing, problem, times, 1024.0, 1.0;
-                        qmin=1, qmax=1)
-  @test times == collect(0.0:1024.0)
-  @test v.data == times
-  @test length(capacities) < 16
-  @test last(capacities) == length(times)
+
+  G = GreenFunction(zeros(2, 2, 1, 1), Symmetrical)
+  for shape in ((1, 4), (3, 3))
+    @test_throws DimensionMismatch kbsolve!(Returns(nothing), (out, args...) -> (out[1] = ones(shape)), [G], (0.0, 1.0))
+  end
+end
+
+@testset "Many functions" begin
+  # The memory grows at most linearly with the number of functions, also if their types differ
+  function solve(n)
+    G = [GreenFunction(fill(-1.0im, 1, 1), U) for U in (SkewHermitian, Symmetrical) for _ in 1:n]
+    fv!(out, ts, w1, w2, i, j) = foreach(k -> out[k] = -im * k / n * G[k][i, j], eachindex(G))
+    ts = kbsolve!(fv!, Returns(nothing), G, (0.0, 1.0)).t
+    @test all(isapprox(g[i, 1], -im * cis(-k / n * t); atol=1e-6) for (k, g) in pairs(G) for (i, t) in pairs(ts))
+  end
+  solve(5)
+  solve(50)
+  @test (@allocated solve(50)) < 10 * (@allocated solve(5))
+end
+
+@testset "Callback" begin
+  # The predictor and the corrector of the first step
+  G, v = GreenFunction(ones(1, 1), Symmetrical), GreenFunction([3.0], OnePoint)
+  Σ, calls, h = zeros(2, 2), [], 0.1
+  callback(ts, w1, w2, i, j) = (push!(calls, (i, j)); Σ[i, j] = 2G[i, j])
+  fv!(out, ts, w1, w2, i, j) = (out[1] = Σ[i, j])
+  fd!(out, ts, w1, w2, i, j) = (out[1] = 2Σ[i, j])
+  f1!(out, ts, w1, i) = (out[1] = G[i, i])
+  kbsolve!(fv!, fd!, [G], (0.0, h); v0=[v], f1!, callback, dtini=h, atol=1.0, rtol=0.0)
+  @test calls == [(1, 1), (2, 1), (2, 2), (2, 1), (2, 2)]
+  @test G[2, 1] ≈ 1 + 2h + 2h^2
+  @test G[2, 2] ≈ 1 + 4h + 8h^2
+  @test v[2] ≈ 3 + h + 2h^2
+end
+
+@testset "Initial step" begin
+  # Independent of the units
+  for u in (0.125, 1.0, 8.0), ω in (1e-6, 1.0, 1e6)
+    G = GreenFunction(fill(u, 1, 1), Symmetrical)
+    fv!(out, args...) = (out[1] = u * ω)
+    fd!(out, args...) = (out[1] = 2u * ω)
+    ts = kbsolve!(fv!, fd!, [G], (0.0, 1 / ω); atol=1e-8u, rtol=1e-8).t
+    @test ω * ts[2] ≈ 0.005
+    @test G.data ≈ [u * (1 + ω * (t + s)) for t in ts, s in ts]
+  end
+
+  # Without any scale
+  G = GreenFunction(ones(1, 1), Symmetrical)
+  @test last(kbsolve!(Returns(nothing), Returns(nothing), [G], (1e12, 1e12 + 1)).t) == 1e12 + 1
+end
+
+@testset "Step size control" begin
+  # At first order, the derivative 2tol t/h₀² yields the error tol (h/h₀)²
+  h₀, tol = 0.3, 1e-3
+  function solve(dtini; finite=Inf, tmax=10.0, kw...)
+    v, trials = GreenFunction([0.0], OnePoint), Float64[]
+    function f1!(out, ts, w1, i)
+      push!(trials, last(ts))
+      out[1] = last(ts) < finite ? 2tol / h₀^2 * last(ts) : NaN
+    end
+    ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, tmax); v0=[v], f1!, kmax=1, atol=tol, rtol=0,
+                  dtini, qmin=1//4, qmax=2, γ=1//2, stop=ts -> length(ts) == 5, kw...).t
+    @test length(v) == 5
+    return ts, trials
+  end
+  ts, trials = solve(10.0; tmax=1.0)
+  @test ts ≈ [0, 0.25, 0.4, 0.55, 0.7]
+  @test unique(trials)[1:3] ≈ [0, 1, 0.25]
+  _, trials = solve(0.5)
+  @test unique(trials)[1:3] ≈ [0, 0.5, 0.15]   # Followed by γh₀
+  ts, trials = solve(0.02)
+  @test ts ≈ unique(trials) ≈ [0, 0.02, 0.06, 0.14, 0.29]
+  ts, trials = solve(0.02; finite=0.2)
+  @test unique(trials)[1:6] ≈ [0, 0.02, 0.06, 0.14, 0.29, 0.14 + 0.15 / 4]
+  @test ts ≈ unique(trials)[[1, 2, 3, 4, 6]]
+  ts, _ = solve(1.0; dtmax=0.1)
+  @test ts ≈ 0:0.1:0.4
+  # The second order is exact
+  ts, trials = solve(0.05; kmax=2)
+  @test ts ≈ unique(trials) ≈ [0, 0.05, 0.15, 0.35, 0.75]
+end
+
+@testset "Order control" begin
+  # v′(t) = -|t|. The first-order error vanishes if the time-step is centered at the peak
+  h, v = 2.0^-12, GreenFunction([0.0], OnePoint)
+  f1!(out, ts, w1, i) = (out[1] = -abs(ts[i]))
+  ts = kbsolve!(nothing, nothing, GreenFunction[], (-383h, 1.0); v0=[v], f1!, dtini=h, atol=1e-6, rtol=0).t
+  @test ts[9] == -128h
+  @test maximum(abs, v.data + (ts .* abs.(ts) .+ ts[1]^2) / 2) < 1e-5
+end
+
+@testset "Rejected steps" begin
+  # Leave no trace
+  function solve(dtini)
+    G, v = GreenFunction(fill(1.0 + 0im, 1, 1), Symmetrical), GreenFunction([1.0], OnePoint)
+    fv!(out, ts, w1, w2, i, j) = (out[1] = (-1 - 2im) * G[i, j] - sum(w1[k] * G[k, j] for k in 1:i) * v[j])
+    fd!(out, ts, w1, w2, i, j) = (out[1] = -2G[i, i])
+    f1!(out, ts, w1, i) = (out[1] = -sum(w1[k] * v[k] for k in 1:i))
+    return kbsolve!(fv!, fd!, [G], (0.0, 1.0); v0=[v], f1!, dtini, atol=1e-8, rtol=1e-6).t, G.data, v.data
+  end
+  rejected = solve(1.0)
+  @test rejected == solve(rejected[1][2])
+
+  # The rhs is not finite at the corrected value
+  v = GreenFunction([1.0], OnePoint)
+  f1!(out, ts, w1, i) = (out[1] = v[i] > 2.25 ? NaN : v[i])
+  ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 1.0); v0=[v], f1!, dtini=1.0, atol=1.0, rtol=0, stop=ts -> length(ts) == 2).t
+  @test 0 < ts[2] < 1
+  @test v[2] ≈ 1 + ts[2] + ts[2]^2 / 2
+
+  # The Adams error already rejects the first correction, v(1) = -1/2.
+  v = GreenFunction([1.0], OnePoint)
+  positive!(out, ts, w1, i) = (out[1] = -3ts[i] * sqrt(v[i]))
+  callback(ts, w1, w2, i, j) = sqrt(v[i])
+  ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 1.0); v0=[v], f1! = positive!, callback,
+                dtini=1.0, rtol=1e-4, atol=1e-6).t
+  @test last(ts) == 1
+  @test maximum(abs, v.data - (1 .- 3ts.^2 / 4).^2) < 1e-4
+
+  # The rejected step is one ulp and the reduced step rounds back to it.
+  t0, calls = 1e12, Ref(0)
+  v = GreenFunction([0.0], OnePoint)
+  function linear!(out, ts, w1, i)
+    calls[] += 1
+    out[1] = 2(ts[i] - t0)
+  end
+  solve_small(; kw...) = kbsolve!(nothing, nothing, GreenFunction[], (t0, t0 + 1); v0=[v], f1! = linear!,
+                                  stop=ts -> length(ts) == 2 || calls[] > 10, kw...).t
+  ts = @test_logs (:warn, r"cannot advance time") solve_small()
+  @test ts == [t0]
+  @test v.data == [0.0]
+
+  # With two ulps there is still one possible retry.
+  @test solve_small(dtini=2eps(t0), atol=3eps(t0)^2, γ=0.9) == [t0, nextfloat(t0)]
+end
+
+@testset "Relative tolerance only" begin
+  G, zero = GreenFunction(ones(1, 1), Symmetrical), GreenFunction(zeros(1, 1), Symmetrical)
+  fv!(out, ts, w1, w2, i, j) = (out[1] = -0.3G[i, j]; out[2] = -0.3zero[i, j])
+  fd!(out, ts, w1, w2, i, j) = (out[1] = -0.6G[i, j]; out[2] = -0.6zero[i, j])
+  ts = kbsolve!(fv!, fd!, [G, zero], (0.0, 20.0); atol=0, rtol=1e-6).t
+  @test all(isapprox(G[i, j], exp(-0.3 * (t + s)); rtol=2e-6) for (i, t) in pairs(ts), (j, s) in pairs(ts))
+  @test iszero(zero)
+end
+
+@testset "Resizing" begin
+  for n in (1, 600)
+    G, v, sizes = GreenFunction(ones(n, n), Symmetrical), GreenFunction(zeros(1), OnePoint), Int[]
+    callback(ts, w1, w2, i, j) = push!(sizes, size(G, 1))
+    ts = kbsolve!((out, args...) -> (out[1] = 1), (out, args...) -> (out[1] = 2), [G], (0.0, 512.0);
+                  v0=[v], f1! =(out, args...) -> (out[1] = 1), callback, dtini=1.0, dtmax=1.0, atol=1.0).t
+    @test ts == 0:512
+    @test v.data ≈ ts
+    @test G.data ≈ 1 .+ ts .+ ts'
+    @test length(unique(sizes)) < 32
+  end
+end
+
+@testset "Invalid problems" begin
+  G = GreenFunction(ones(2, 2), Symmetrical)
+  solve(rhs, times; kw...) = kbsolve!((out, ts, args...) -> (out[1] = rhs(last(ts))), Returns(nothing), [G], times; kw...)
+  @test_throws AssertionError solve(zero, ([0.0, 0.0], 1.0))
+  @test_throws AssertionError solve(zero, (1.0, 0.0))
+  @test_throws AssertionError solve(zero, (0.0, 1.0); kmax=0)
+  @test_throws AssertionError solve(zero, (0.0, 1.0); v0=[GreenFunction([1.0], OnePoint)])
+  @test_throws AssertionError kbsolve!(nothing, nothing, [GreenFunction(fill(SVector(1.0), 2, 1, 1), Symmetrical)], (0.0, 1.0))
+  @test_logs (:warn, r"cannot advance time from 1\.0e12") solve(zero, (1e12, 1e12 + 1); dtmax=1e-10)
+
+  # Keeps the solution until then
+  ts = (@test_logs (:warn, r"cannot advance time from 0\.5") solve(t -> t > 0.5 ? NaN : 1.0, (0.0, 1.0); dtini=1.0)).t
+  @test last(ts) ≈ 0.5
+  @test size(G) == (length(ts), length(ts))
+  @test all(isfinite, G)
+end
+
+@testset "Error control of the Volterra integrals" begin
+  # A pulse that only appears in the integrals
+  pulse(t, a) = sech((t - 2) / a)^2 / a
+  area(t, a) = tanh((t - 2) / a) + tanh(2 / a)
+  for a in (0.05, 0.3), rtol in (1e-6, 1e-8)
+    errors = map(1:9) do n
+      v = GreenFunction([1.0], OnePoint)
+      f1!(out, ts, w1, i) = (out[1] = area(ts[i], a) - sum(w1[k] * pulse(ts[k], a) * v[k] for k in eachindex(w1)))
+      ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 4.0); v0=[v], f1!, atol=rtol, rtol, dtini=n * 1e-6, dtmax=0.1).t
+      @test length(ts) < 200
+      maximum(abs, v.data .- 1)
+    end
+    # An unlucky alignment can hide the pulse even when the median is small.
+    @test maximum(errors) < 20rtol
+  end
+
+  # Close to the diagonal and in the first columns
+  for near in (true, false)
+    G = GreenFunction(ones(1, 1), Symmetrical)
+    function fv!(out, ts, w1, w2, i, j)
+      w, x = near ? (w2, exp(-(ts[i] - ts[j])^2)) : (w1, exp(-10ts[j]^2))
+      out[1] = x * (area(ts[length(w)], 0.1) - sum(w[k] * pulse(ts[k], 0.1) * G[k, j] for k in eachindex(w)))
+    end
+    kbsolve!(fv!, Returns(nothing), [G], (0.0, 4.0); atol=1e-6, rtol=1e-6, dtmax=0.1)
+    @test maximum(abs, G.data .- 1) < 1e-5
+  end
+
+  # In between
+  G = GreenFunction(ones(1, 1), Symmetrical)
+  function inner!(out, ts, w1, w2, i, j)
+    out[1] = integrate((k, l) -> ts[k]^2 * ts[l], ts, j:i, j) - ts[j] * (ts[i]^3 - ts[j]^3) / 3
+  end
+  kbsolve!(inner!, Returns(nothing), [G], (0.0, 2.0); kmax=1, atol=1e-8, rtol=1e-6)
+  @test maximum(abs, G.data .- 1) < 1e-4
+end
+
+@testset "Jumps in time" begin
+  # v′ = iω(t)v and v′ = -ω(t)∫ω(s)v(s)ds, where ω has the integral Ω
+  for a in (2.1, 2.4823, 3.3), rtol in (1e-4, 1e-6, 1e-8)
+    ω(t) = t < a ? 1 : 3
+    Ω(t) = max(t, 3t - 2a)
+    v = [GreenFunction([1.0 + 0im], OnePoint), GreenFunction([1.0], OnePoint)]
+    function f1!(out, ts, w, i)
+      out[1] = im * ω(ts[i]) * v[1][i]
+      out[2] = -ω(ts[i]) * integrate(k -> ω(ts[k]) * v[2][k], ts, 1:i)
+    end
+    ts = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 5.0); v0=v, f1!, atol=rtol, rtol).t
+    @test maximum(abs, v[1].data - cis.(Ω.(ts))) < 50rtol
+    @test maximum(abs, v[2].data - cos.(Ω.(ts))) < 500rtol
+  end
+end
+
+@testset "Order of the Volterra integrals" begin
+  # The integral is exact from the order 4 on, which allows larger time-steps
+  v = GreenFunction([1.0], OnePoint)
+  f1!(out, ts, w1, i) = (out[1] = integrate(k -> ts[k]^4, ts, 1:i) - ts[i]^5 / 5)
+  times(kmax) = kbsolve!(nothing, nothing, GreenFunction[], (0.0, 10.0); v0=[v], f1!, atol=1e-6, rtol=1e-6, kmax).t
+  @test length(times(3)) > 100
+  @test length(times(4)) < 40
+  @test v.data ≈ ones(length(v.data)) atol=1e-4
+end
+
+@testset "Volterra integral across a cusp" begin
+  # ∂ₜG(t,s) = 1 - ∫₀ᵗ G(r,s) dr, where G(r,s) has a cusp at r = s
+  function solve(tmax, rtol; t0=0.0, G=GreenFunction(ones(1, 1), Symmetrical))
+    function fv!(out, ts, w1, w2, i, j)
+      out[1] = 1 - integrate((k, l) -> G[k, l], ts, 1:i, j)
+    end
+    ts = kbsolve!(fv!, Returns(nothing), [G], (t0, tmax); atol=rtol/10, rtol).t
+    v(t) = 1 / 2 + cos(sqrt(2) * t) / 2 - sin(sqrt(2) * t) / sqrt(2)
+    @test maximum(abs, G.data - [cos(t - s) + v(min(t, s)) * sin(abs(t - s)) for t in ts, s in ts]) < 10rtol
+    return ts, G
+  end
+
+  # A fourth-order method would need 100^(1/4) = 3.2 times more time-steps
+  steps = [length(first(solve(12.0, rtol))) for rtol in (1e-6, 1e-8, 1e-10)]
+  @test steps[1] < 100
+  @test all(steps[2:3] .< 1.8 .* steps[1:2])
+
+  # Coarse tolerances and a restart
+  foreach(rtol -> solve(30.0, rtol), (1e-2, 6e-3, 4e-3))
+  t0, G = solve(2.0, 1e-6)
+  solve(4.0, 1e-6; t0, G)
+end
+
+@testset "Volterra integral across a jump" begin
+  # ∂ₜG(t,s) = A G(t,s) + ∫ₛᵗ B G(r,s) C dr with G(t,s) = F(t-s) for t > s, where F′ = A F + B Y C and Y′ = F
+  A, B, C = [0.05 0.1; 0.1 -0.05], -[1.0 0.2; 0.2 0.6], [0.8 -0.3; -0.3 1.2]
+  F₀ = im * [1.0 0.2; 0.2 0.5]
+  M = [kron(I(2), A) kron(transpose(C), B); I(4) zeros(4, 4)]
+  F(t) = reshape((exp(t * M) * [vec(F₀); zeros(4)])[1:4], 2, 2)
+
+  G = GreenFunction(reshape(F₀, 2, 2, 1, 1), SkewHermitian)
+  fv!(out, ts, w1, w2, i, j) = (out[1] = A * G[i, j] + integrate((k, l) -> B * G[k, l] * C, ts, j:i, j))
+  ts = kbsolve!(fv!, Returns(nothing), [G], (0.0, 1.0); atol=1e-7, rtol=1e-7).t
+  @test all(isapprox(G[i, j], F(ts[i] - ts[j]); atol=1e-6) for i in eachindex(ts) for j in 1:i)
+end
+
+@testset "Time-dependent coupling" begin
+  # ∂ₜG(t,s) = -g(t) ∫ₛᵗ g(r) G(r,s) dr with G(t,s) = cos(θ(t) - θ(s)) for t > s, where θ′ = g is a jump or a pulse
+  a, b = 2.25, 0.3
+  jump = (t -> t < a ? 0.3 : 1.2, t -> 0.3t + 0.9max(t - a, 0))
+  pulse = (t -> 0.3 + 0.9sech((t - a) / b)^2, t -> 0.3t + 0.9b * tanh((t - a) / b))
+
+  for (g, θ) in (jump, pulse), rtol in (1e-4, 1e-6)
+    G = GreenFunction(ones(1, 1), Retarded)
+    fv!(out, ts, w1, w2, i, j) = (out[1] = -g(ts[i]) * integrate((k, l) -> g(ts[k]) * G[k, l], ts, j:i, j))
+    ts = kbsolve!(fv!, Returns(nothing), [G], (0.0, 5.0); atol=rtol / 100, rtol, dtmax=0.2).t
+    @test all(isapprox(G[i, j], cos(θ(ts[i]) - θ(ts[j])); atol=5rtol) for i in eachindex(ts) for j in 1:i)
+  end
 end

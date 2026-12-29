@@ -18,7 +18,7 @@
 
   ts = [0.0, 0.07, 0.15, 0.38, 0.9, 1.3, 2.0]
   ws = UpperTriangular(reduce(hcat, [
-    [w; zeros(length(ts) - length(w))] for w in KadanoffBaym.initialize_weights(ts)
+    [w; zeros(length(ts) - length(w))] for w in KadanoffBaym.TimeGrid(ts, 1).w
   ]))
   A = TimeOrderedGreenFunction(
     [im * exp(-im * (t - s)) for t in ts, s in ts],
@@ -56,7 +56,7 @@ end
 @testset "Langreth products preserve noncommuting matrix order" begin
   ts = [0.0, 0.1, 0.4, 0.8]
   ws = UpperTriangular(reduce(hcat, [
-    [w; zeros(length(ts) - length(w))] for w in KadanoffBaym.initialize_weights(ts)
+    [w; zeros(length(ts) - length(w))] for w in KadanoffBaym.TimeGrid(ts, 1).w
   ]))
   M = ComplexF64[1 2im; 3 4]
   N = ComplexF64[2im 1; 0 3]

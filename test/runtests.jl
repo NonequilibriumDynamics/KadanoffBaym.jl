@@ -1,8 +1,9 @@
 using KadanoffBaym
 using LinearAlgebra
-using SparseArrays
 using StaticArrays
 using Test
+
+rational(xs) = Rational{BigInt}.(xs)
 
 @testset verbose=true "KadanoffBaym.jl" begin
   @testset "GreenFunction" begin
@@ -10,9 +11,7 @@ using Test
   end
 
   @testset "Solver" begin
-    include("quadrature.jl")
-    include("split.jl")
-    include("utils.jl")
+    include("vie.jl")
     include("vcabm.jl")
     include("kb.jl")
   end
