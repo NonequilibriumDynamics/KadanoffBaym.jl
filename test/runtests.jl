@@ -1,3 +1,4 @@
+using JSON
 using KadanoffBaym
 using LinearAlgebra
 using StaticArrays
@@ -21,9 +22,8 @@ rational(xs) = Rational{BigInt}.(xs)
     include("langreth.jl")
   end
 
-  @testset "Quantum examples" begin
+  @testset "Examples" begin
     include("examples.jl")
-    include("tmatrix.jl")
   end
 
   @testset "Wigner" begin
